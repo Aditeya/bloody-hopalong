@@ -1,0 +1,27 @@
+/// Camera uniforms for the particle projection.
+namespace bloody_hopalong
+
+pub struct Uniforms {
+    pub view_proj: math.Mat4
+    pub camera_pos: math.Vec3
+    pub sprite_size: f32
+    pub fog_density: f32
+    pub points_per_subplot: u32
+    pub total_sets: u32
+}
+
+/// Builds the view-projection and per-frame uniform data for the given aspect ratio.
+pub fn build_uniforms(sim: HopalongSim, aspect: f32) -> Uniforms {
+    let cam_pos = math.Vec3.new(sim.camera_x, sim.camera_y, sim.camera_z)
+    let view = math.Mat4.look_at_rh(cam_pos, math.Vec3.ZERO, math.Vec3.Y)
+    let fov_rad = sim.settings.camera_fov * (std.f32.PI / 180.0)
+    let proj = math.Mat4.perspective_rh_zo(fov_rad, aspect, 1.0, 3.0 * SCALE_FACTOR)
+    Uniforms {
+        view_proj: math.Mat4.mul(proj, view)
+        camera_pos: cam_pos
+        sprite_size: SPRITE_SIZE
+        fog_density: FOG_DENSITY
+        points_per_subplot: sim.settings.points_per_subset.to_u32()
+        total_sets: sim.particle_sets.len().to_u32()
+    }
+}

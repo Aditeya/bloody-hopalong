@@ -1,0 +1,410 @@
+/// Hopalong attractor math, camera state, and particle-set management.
+namespace bloody_hopalong
+
+// ── Constants ──────────────────────────────────────────────────────────────────
+
+pub const SCALE_FACTOR: f32 = 1500.0
+pub const CAMERA_BOUND: f32 = 200.0
+pub const LEVEL_DEPTH: f32 = 600.0
+pub const DEF_BRIGHTNESS: f32 = 1.0
+pub const DEF_SATURATION: f32 = 0.8
+pub const SPRITE_SIZE: f32 = 5.0
+pub const FOG_DENSITY: f32 = 0.001
+
+priv const A_RANGE_LO: f32 = -30.0
+priv const A_RANGE_HI: f32 = 30.0
+priv const B_RANGE_LO: f32 = 0.2
+priv const B_RANGE_HI: f32 = 1.8
+priv const C_RANGE_LO: f32 = 5.0
+priv const C_RANGE_HI: f32 = 17.0
+priv const D_RANGE_LO: f32 = 0.0
+priv const D_RANGE_HI: f32 = 10.0
+priv const E_RANGE_LO: f32 = 0.0
+priv const E_RANGE_HI: f32 = 12.0
+
+pub const DEFAULT_SPEED: f32 = 480.0
+pub const DEFAULT_ROTATION_SPEED: f32 = 0.3
+pub const DEFAULT_FOV: f32 = 60.0
+pub const DEFAULT_POINTS_SUBSET: u64 = 4000
+pub const DEFAULT_SUBSETS: u64 = 7
+pub const DEFAULT_LEVELS: u64 = 7
+
+pub const ORBIT_REGEN_INTERVAL: f32 = 3.0
+priv const CAMERA_LERP_FACTOR: f32 = 0.05
+pub const MAX_DT: f32 = 1.0 / 20.0
+
+// ── Data Structures ────────────────────────────────────────────────────────────
+
+@derive(Copy, Show)
+pub struct OrbitParams {
+    pub a: f32 = 0.0
+    pub b: f32 = 0.0
+    pub c: f32 = 0.0
+    pub d: f32 = 0.0
+    pub e: f32 = 0.0
+}
+
+@derive(Copy, Show)
+pub struct SimSettings {
+    pub speed: f32 = DEFAULT_SPEED
+    pub rotation_speed: f32 = DEFAULT_ROTATION_SPEED
+    pub camera_fov: f32 = DEFAULT_FOV
+    pub points_per_subset: u64 = DEFAULT_POINTS_SUBSET
+    pub subset_count: u64 = DEFAULT_SUBSETS
+    pub level_count: u64 = DEFAULT_LEVELS
+    pub mouse_locked: bool = true
+}
+
+pub struct ParticleSetState {
+    pub z_position: f32
+    pub z_rotation: f32
+    pub needs_update: bool
+    pub subset_index: u64
+    pub level_index: u64
+    /// Baked copy of the 2D orbit points this set currently renders. It changes only when the
+    /// set wraps past the camera, which gives the gradual fly-through transition.
+    pub points: Vec<[f32; 2]>
+    pub hue: f32
+    pub cached_color: [u8; 4]
+    /// Orbit version of the baked `points` copy; it changes when the set wraps.
+    pub baked_version: u64
+}
+
+/// Per-particle-set metadata, the CPU-side twin of the GPU set record.
+@derive(Copy, Show)
+pub struct SetMetadata {
+    pub z_position: f32
+    pub sin_rotation: f32
+    pub cos_rotation: f32
+    pub orbit_offset: u32
+    pub color: [f32; 4]
+}
+
+// ── Simulation State ───────────────────────────────────────────────────────────
+
+pub struct HopalongSim {
+    pub settings: SimSettings
+    pub orbit_params: OrbitParams
+    /// Latest 2D orbit data, the staging area for the next transition.
+    pub orbit_subsets: Vec<Vec<[f32; 2]>>
+    /// Latest hue values, the staging area for the next transition.
+    pub hue_values: Vec<f32>
+    /// State for each particle set (`level_count * subset_count` total).
+    pub particle_sets: Vec<ParticleSetState>
+    pub camera_x: f32
+    pub camera_y: f32
+    pub camera_z: f32
+    pub mouse_x: f32
+    pub mouse_y: f32
+    pub regen_timer: f32
+    pub needs_rebuild: bool
+    pub orbit_version: u64
+    rng: std.rand.Rng
+}
+
+pub fn HopalongSim.with_seed(seed: u64) -> HopalongSim {
+    let sim = HopalongSim {
+        settings: SimSettings {}
+        orbit_params: OrbitParams {}
+        orbit_subsets: []
+        hue_values: []
+        particle_sets: []
+        camera_x: 0.0
+        camera_y: 0.0
+        camera_z: SCALE_FACTOR / 2.0
+        mouse_x: 0.0
+        mouse_y: 0.0
+        regen_timer: 0.0
+        needs_rebuild: false
+        orbit_version: 0
+        rng: std.rand.seeded(seed)
+    }
+    sim.full_rebuild()
+    sim
+}
+
+pub fn HopalongSim.new() -> HopalongSim needs { std.sys.Clock } {
+    let timer = std.time.Timer.start()
+    HopalongSim.with_seed(timer.elapsed_ns() ^ 0x9E37_79B9_7F4A_7C15u64)
+}
+
+/// Complete rebuild: regenerate orbit, hues, and particle sets from scratch.
+pub fn HopalongSim.full_rebuild(mut sim: HopalongSim) {
+    sim.shuffle_params()
+    let params = sim.orbit_params
+    let subset_count = sim.settings.subset_count
+    let points_per_subset = sim.settings.points_per_subset
+    sim.orbit_subsets = generate_orbit_with(mut sim.rng, params, subset_count, points_per_subset)
+    sim.hue_values = generate_hues_with(mut sim.rng, subset_count)
+    sim.orbit_version = sim.orbit_version.wrapping_add(1)
+    sim.init_particle_sets()
+    sim.regen_timer = 0.0
+    sim.needs_rebuild = false
+}
+
+priv fn HopalongSim.shuffle_params(mut sim: HopalongSim) {
+    sim.orbit_params = OrbitParams {
+        a: sim.rng.range_f32(A_RANGE_LO, A_RANGE_HI)
+        b: sim.rng.range_f32(B_RANGE_LO, B_RANGE_HI)
+        c: sim.rng.range_f32(C_RANGE_LO, C_RANGE_HI)
+        d: sim.rng.range_f32(D_RANGE_LO, D_RANGE_HI)
+        e: sim.rng.range_f32(E_RANGE_LO, E_RANGE_HI)
+    }
+}
+
+priv fn HopalongSim.init_particle_sets(mut sim: HopalongSim) {
+    let num_levels = sim.settings.level_count
+    let num_subsets = sim.settings.subset_count
+    sim.particle_sets.clear()
+    for level in 0..num_levels {
+        for subset in 0..num_subsets {
+            let z = -(LEVEL_DEPTH * level.to_f32())
+                - (subset.to_f32() * LEVEL_DEPTH / num_subsets.to_f32())
+                + SCALE_FACTOR / 2.0
+            let points = if subset < sim.orbit_subsets.len() {
+                sim.orbit_subsets[subset].clone()
+            } else {
+                []
+            }
+            let hue = if subset < sim.hue_values.len() { sim.hue_values[subset] } else { 0.0 }
+            sim.particle_sets.push(ParticleSetState {
+                z_position: z
+                z_rotation: 0.0
+                needs_update: false
+                subset_index: subset
+                level_index: level
+                points
+                hue
+                cached_color: hsv_to_rgba_u8(hue, DEF_SATURATION, DEF_BRIGHTNESS)
+                baked_version: sim.orbit_version
+            })
+        }
+    }
+}
+
+/// Advances the simulation by the elapsed `dt` seconds.
+pub fn HopalongSim.update(mut sim: HopalongSim, dt: f32) {
+    let step_dt = std.f32.min(dt, MAX_DT)
+
+    if !sim.settings.mouse_locked {
+        let t = 1.0 - std.f32.exp(-CAMERA_LERP_FACTOR * step_dt * 60.0)
+        sim.camera_x += (sim.mouse_x - sim.camera_x) * t
+        sim.camera_y += (-sim.mouse_y - sim.camera_y) * t
+    }
+    sim.camera_x = std.f32.clamp(sim.camera_x, -CAMERA_BOUND, CAMERA_BOUND)
+    sim.camera_y = std.f32.clamp(sim.camera_y, -CAMERA_BOUND, CAMERA_BOUND)
+
+    let speed = sim.settings.speed * step_dt
+    let rot = sim.settings.rotation_speed * step_dt
+    let cam_z = sim.camera_z
+    let num_levels = sim.settings.level_count
+    let top_level = if num_levels > 0 { (num_levels - 1).to_f32() } else { 0.0 }
+
+    for ps in mut sim.particle_sets {
+        ps.z_position += speed
+        ps.z_rotation += rot
+        if ps.z_position > cam_z {
+            ps.z_position = -(top_level * LEVEL_DEPTH)
+            if ps.needs_update {
+                let idx = ps.subset_index
+                if idx < sim.orbit_subsets.len() {
+                    ps.points = sim.orbit_subsets[idx].clone()
+                    ps.baked_version = sim.orbit_version
+                }
+                if idx < sim.hue_values.len() {
+                    ps.hue = sim.hue_values[idx]
+                    ps.cached_color = hsv_to_rgba_u8(ps.hue, DEF_SATURATION, DEF_BRIGHTNESS)
+                }
+                ps.needs_update = false
+            }
+        }
+    }
+
+    sim.regen_timer += step_dt
+    if sim.regen_timer >= ORBIT_REGEN_INTERVAL {
+        sim.regen_timer = 0.0
+        sim.regenerate_orbit()
+    }
+}
+
+pub fn HopalongSim.regenerate_orbit(mut sim: HopalongSim) {
+    sim.shuffle_params()
+    let params = sim.orbit_params
+    let subset_count = sim.settings.subset_count
+    let points_per_subset = sim.settings.points_per_subset
+    sim.orbit_subsets = generate_orbit_with(mut sim.rng, params, subset_count, points_per_subset)
+    sim.hue_values = generate_hues_with(mut sim.rng, subset_count)
+    sim.orbit_version = sim.orbit_version.wrapping_add(1)
+    for ps in mut sim.particle_sets {
+        ps.needs_update = true
+    }
+}
+
+/// Centres the camera and toggles mouse lock.
+pub fn HopalongSim.center_camera(mut sim: HopalongSim) {
+    sim.camera_x = 0.0
+    sim.camera_y = 0.0
+    sim.mouse_x = 0.0
+    sim.mouse_y = 0.0
+    sim.settings.mouse_locked = !sim.settings.mouse_locked
+}
+
+/// Resets all settings to defaults and triggers a full rebuild.
+pub fn HopalongSim.reset_defaults(mut sim: HopalongSim) {
+    sim.settings = SimSettings {}
+    sim.full_rebuild()
+}
+
+/// Total number of particles across all sets.
+pub fn HopalongSim.total_particles(sim: HopalongSim) -> u64 {
+    sim.settings.level_count * sim.settings.subset_count * sim.settings.points_per_subset
+}
+
+/// Builds per-set metadata for upload. Called every frame.
+pub fn HopalongSim.build_set_metadata(sim: HopalongSim) -> Vec<SetMetadata> {
+    let n = sim.settings.points_per_subset
+    let out = Vec.with_capacity<SetMetadata>(sim.particle_sets.len())
+    for i in 0..sim.particle_sets.len() {
+        let (sin_rot, cos_rot) = std.f32.sin_cos(sim.particle_sets[i].z_rotation)
+        let c = sim.particle_sets[i].cached_color
+        out.push(SetMetadata {
+            z_position: sim.particle_sets[i].z_position
+            sin_rotation: sin_rot
+            cos_rotation: cos_rot
+            orbit_offset: (i * n).to_u32()
+            color: [
+                c[0].to_f32() / 255.0
+                c[1].to_f32() / 255.0
+                c[2].to_f32() / 255.0
+                c[3].to_f32() / 255.0
+            ]
+        })
+    }
+    out
+}
+
+/// Flattens each particle set's baked orbit points into one contiguous array.
+/// Index as `orbit_data[set_index * points_per_subset + point_index]`.
+pub fn HopalongSim.build_orbit_data(sim: HopalongSim) -> Vec<[f32; 2]> {
+    let n = sim.settings.points_per_subset
+    let out = Vec.with_capacity<[f32; 2]>(sim.particle_sets.len() * n)
+    for si in 0..sim.particle_sets.len() {
+        let len = std.num.min<u64>(sim.particle_sets[si].points.len(), n)
+        for pi in 0..len {
+            out.push(sim.particle_sets[si].points[pi])
+        }
+        for _ in len..n {
+            out.push([0.0, 0.0])
+        }
+    }
+    out
+}
+
+// ── Orbit Generation ───────────────────────────────────────────────────────────
+
+/// Generates `num_subsets` normalized orbits of `num_points` points each from `seed`.
+pub fn generate_orbit(params: OrbitParams, num_subsets: u64, num_points: u64, seed: u64) -> Vec<Vec<[f32; 2]>> {
+    let rng = std.rand.seeded(seed)
+    generate_orbit_with(mut rng, params, num_subsets, num_points)
+}
+
+priv fn generate_orbit_with(mut rng: std.rand.Rng, params: OrbitParams, num_subsets: u64, num_points: u64) -> Vec<Vec<[f32; 2]>> {
+    let choice = rng.unit_f32()
+
+    let x_min = std.f32.MAX
+    let x_max = -std.f32.MAX
+    let y_min = std.f32.MAX
+    let y_max = -std.f32.MAX
+
+    let subsets = Vec.with_capacity<Vec<[f32; 2]>>(num_subsets)
+
+    for s in 0..num_subsets {
+        let x = s.to_f32() * 0.005 * (0.5 - rng.unit_f32())
+        let y = s.to_f32() * 0.005 * (0.5 - rng.unit_f32())
+        let points = Vec.with_capacity<[f32; 2]>(num_points)
+
+        for _ in 0..num_points {
+            let bx = params.b * x - params.c
+            let z = if choice < 0.5 {
+                params.d + std.f32.sqrt(std.f32.abs(bx))
+            } else if choice < 0.75 {
+                params.d + std.f32.sqrt(std.f32.sqrt(std.f32.abs(bx)))
+            } else {
+                params.d + std.f32.ln(2.0 + std.f32.sqrt(std.f32.abs(bx)))
+            }
+
+            let x1 = y - z * std.f32.signum(x)
+            y = params.a - x
+            x = x1 + params.e
+
+            points.push([x, y])
+            x_min = std.f32.min(x_min, x)
+            x_max = std.f32.max(x_max, x)
+            y_min = std.f32.min(y_min, y)
+            y_max = std.f32.max(y_max, y)
+        }
+        subsets.push(move points)
+    }
+
+    // Normalize to [-SCALE_FACTOR, +SCALE_FACTOR].
+    let range_x = x_max - x_min
+    let range_y = y_max - y_min
+    if range_x > 0.0 && range_y > 0.0 {
+        let scale_x = 2.0 * SCALE_FACTOR / range_x
+        let scale_y = 2.0 * SCALE_FACTOR / range_y
+        for si in 0..subsets.len() {
+            let count = subsets[si].len()
+            for pi in 0..count {
+                let p = subsets[si][pi]
+                subsets[si][pi] = [
+                    scale_x * (p[0] - x_min) - SCALE_FACTOR
+                    scale_y * (p[1] - y_min) - SCALE_FACTOR
+                ]
+            }
+        }
+    }
+    subsets
+}
+
+// ── Color Utilities ────────────────────────────────────────────────────────────
+
+pub fn generate_hues(num_subsets: u64, seed: u64) -> Vec<f32> {
+    let rng = std.rand.seeded(seed)
+    generate_hues_with(mut rng, num_subsets)
+}
+
+priv fn generate_hues_with(mut rng: std.rand.Rng, num_subsets: u64) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(num_subsets)
+    for _ in 0..num_subsets {
+        out.push(rng.unit_f32())
+    }
+    out
+}
+
+/// Converts HSV (`h`, `s`, `v` in `[0, 1]`) to RGBA `[0, 1]`.
+pub fn hsv_to_rgba(h: f32, s: f32, v: f32) -> [f32; 4] {
+    let c = v * s
+    let h6 = h * 6.0
+    let x = c * (1.0 - std.f32.abs(h6 - 2.0 * std.f32.floor(h6 * 0.5) - 1.0))
+    let m = v - c
+    let (r, g, b): (f32, f32, f32) = match h6.to_u64() {
+        0 => (c, x, 0.0)
+        1 => (x, c, 0.0)
+        2 => (0.0, c, x)
+        3 => (0.0, x, c)
+        4 => (x, 0.0, c)
+        _ => (c, 0.0, x)
+    }
+    [r + m, g + m, b + m, 1.0]
+}
+
+/// Converts HSV (`h`, `s`, `v` in `[0, 1]`) to RGBA unorm8 `[0, 255]`.
+pub fn hsv_to_rgba_u8(h: f32, s: f32, v: f32) -> [u8; 4] {
+    let rgba = hsv_to_rgba(h, s, v)
+    [
+        std.f32.round(rgba[0] * 255.0).to_u8()
+        std.f32.round(rgba[1] * 255.0).to_u8()
+        std.f32.round(rgba[2] * 255.0).to_u8()
+        std.f32.round(rgba[3] * 255.0).to_u8()
+    ]
+}

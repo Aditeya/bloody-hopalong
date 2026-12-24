@@ -1,0 +1,126 @@
+/// GPU particle prototype glue: Metal post-pass FFI, frame packing, and sprite upload.
+/// The Metal side lives in `ffi/gpu_mac.m` and ports `particle.wgsl` (instanced billboards,
+/// storage buffers, additive galaxy sprite). Other targets use `ffi/gpu_stub.c`.
+namespace bloody_hopalong
+
+pub extern service GpuParticles {
+    fn attach(host: u64, on: i32) -> i32 = "hopalong_gpu_attach";
+    fn set_sprite(rgba: [u8], w: u64, h: u64) -> i32 = "hopalong_gpu_set_sprite";
+    fn configure(sets: u64, points_per_subset: u64) -> i32 = "hopalong_gpu_configure";
+    fn set_points(set_index: u64, points: [f32], points_per_subset: u64) -> i32 = "hopalong_gpu_set_points";
+    fn frame(meta: [f32], view_proj: [f32], camera: [f32], sprite_size: f32, fog_density: f32,
+             block_x: f32, block_fps_x: f32, enabled: i32) -> i32 = "hopalong_gpu_frame";
+}
+
+/// Uploads the galaxy sprite core as RGBA with `lum` in all four bytes (the original renderer
+/// sets alpha to the pixel luminance). The 128px sprite is cropped to its central 64px and
+/// box-filtered 4x to 16px, matching the 0.25x billboard that samples its bright core.
+pub fn gpu_upload_sprite(sprite: Sprite) -> i32 needs { GpuParticles } {
+    if sprite.w == 128 && sprite.h == 128 {
+        let rgba = Vec.with_capacity<u8>(16 * 16 * 4)
+        for y in 0..16 {
+            for x in 0..16 {
+                let sum: u32 = 0
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        let px = 32 + x * 4 + sx
+                        let py = 32 + y * 4 + sy
+                        sum += sprite.lum[py * 128 + px].to_u32()
+                    }
+                }
+                let l = ((sum + 8) / 16).to_u8()
+                rgba.push(l)
+                rgba.push(l)
+                rgba.push(l)
+                rgba.push(l)
+            }
+        }
+        return GpuParticles.set_sprite(rgba.view_of(), 16, 16)
+    }
+    let rgba = Vec.with_capacity<u8>(sprite.w * sprite.h * 4)
+    for l in sprite.lum {
+        rgba.push(l)
+        rgba.push(l)
+        rgba.push(l)
+        rgba.push(l)
+    }
+    GpuParticles.set_sprite(rgba.view_of(), sprite.w, sprite.h)
+}
+
+/// Flattens a column-major `Mat4` into 16 floats.
+pub fn mat4_cols(m: math.Mat4) -> [f32; 16] {
+    let a = m.x_axis
+    let b = m.y_axis
+    let c = m.z_axis
+    let d = m.w_axis
+    [
+        a.x, a.y, a.z, a.w,
+        b.x, b.y, b.z, b.w,
+        c.x, c.y, c.z, c.w,
+        d.x, d.y, d.z, d.w,
+    ]
+}
+
+/// Packs per-set metadata: z, sin, cos, orbit_offset, r, g, b, a (8 floats each).
+pub fn pack_gpu_meta(sim: HopalongSim, mut out: Vec<f32>) {
+    out.clear()
+    let metas = sim.build_set_metadata()
+    for m in metas {
+        out.push(m.z_position)
+        out.push(m.sin_rotation)
+        out.push(m.cos_rotation)
+        out.push(m.orbit_offset.to_f32())
+        out.push(m.color[0])
+        out.push(m.color[1])
+        out.push(m.color[2])
+        out.push(m.color[3])
+    }
+}
+
+/// Sends the current frame to the Metal post-pass renderer. Orbit points upload only for sets
+/// whose baked copy changed (`baked_version`); metadata and uniforms upload every frame.
+pub fn gpu_send_frame(mut s: AppState) needs { GpuParticles } {
+    let sim = s.sim
+    let num_sets = sim.particle_sets.len()
+    let n_pts = sim.settings.points_per_subset
+    if !s.gpu_cfg_ok || s.gpu_cfg_sets != num_sets || s.gpu_cfg_pps != n_pts {
+        if GpuParticles.configure(num_sets, n_pts) != 0 {
+            s.gpu_cfg_ok = true
+            s.gpu_cfg_sets = num_sets
+            s.gpu_cfg_pps = n_pts
+            s.gpu_baked.clear()
+            for _ in 0..num_sets { s.gpu_baked.push(std.u64.MAX) }
+        }
+    }
+    if !s.gpu_cfg_ok { return }
+    for si in 0..num_sets {
+        let ver = sim.particle_sets[si].baked_version
+        if si < s.gpu_baked.len() && s.gpu_baked[si] != ver {
+            s.gpu_points.clear()
+            let pts = sim.particle_sets[si].points
+            let len = std.num.min<u64>(pts.len(), n_pts)
+            for pi in 0..len {
+                let p = pts[pi]
+                s.gpu_points.push(p[0])
+                s.gpu_points.push(p[1])
+            }
+            for _ in len..n_pts {
+                s.gpu_points.push(0.0)
+                s.gpu_points.push(0.0)
+            }
+            if GpuParticles.set_points(si, s.gpu_points.view_of(), n_pts) != 0 {
+                s.gpu_baked[si] = ver
+            }
+        }
+    }
+    pack_gpu_meta(sim, mut s.gpu_meta)
+    let uniforms = build_uniforms(sim, s.vp_w / s.vp_h)
+    let vp = mat4_cols(uniforms.view_proj)
+    let cam: [f32; 3] = [uniforms.camera_pos.x, uniforms.camera_pos.y, uniforms.camera_pos.z]
+    let block_x = if s.show_settings { 296.0 } else { 0.0 }
+    let block_fps = if s.show_fps { s.vp_w - 92.0 } else { 0.0 }
+    let _ = GpuParticles.frame(
+        s.gpu_meta.view_of(), vp, cam, uniforms.sprite_size, uniforms.fog_density,
+        block_x, block_fps, 1i32
+    )
+}

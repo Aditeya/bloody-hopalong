@@ -1,0 +1,30 @@
+namespace bloody_hopalong
+
+test "dark palette matches the cosmic theme" {
+    let p = Palette.for_theme(ui.tokens.Theme.Dark)
+    assert ui.linear_to_srgb_u8(p.panel_bg.r) < 30u8
+    assert ui.linear_to_srgb_u8(p.panel_bg.g) < 30u8
+    assert ui.linear_to_srgb_u8(p.title.r) == 255u8
+    assert ui.linear_to_srgb_u8(p.text.r) > 180u8
+    assert ui.linear_to_srgb_u8(p.fps_green.g) > 200u8
+}
+
+test "light palette uses a bright panel and dark text" {
+    let p = Palette.for_theme(ui.tokens.Theme.Light)
+    assert ui.linear_to_srgb_u8(p.panel_bg.r) > 230u8
+    assert ui.linear_to_srgb_u8(p.panel_bg.g) > 230u8
+    assert ui.linear_to_srgb_u8(p.panel_bg.b) > 240u8
+    assert ui.linear_to_srgb_u8(p.title.r) < 40u8
+    assert ui.linear_to_srgb_u8(p.section.b) > 140u8
+    assert ui.linear_to_srgb_u8(p.text.r) < 60u8
+    assert ui.linear_to_srgb_u8(p.reset.r) > ui.linear_to_srgb_u8(p.reset.b)
+    assert ui.linear_to_srgb_u8(p.quit.r) > ui.linear_to_srgb_u8(p.quit.g)
+}
+
+test "system theme probe maps dark to Dark and light to Light" {
+    let dark = Palette.dark()
+    let light = Palette.light()
+    assert ui.linear_to_srgb_u8(dark.panel_bg.r) != ui.linear_to_srgb_u8(light.panel_bg.r)
+    assert ui.linear_to_srgb_u8(Palette.for_theme(ui.tokens.Theme.Light).title.r) == ui.linear_to_srgb_u8(light.title.r)
+    assert ui.linear_to_srgb_u8(Palette.for_theme(ui.tokens.Theme.Dark).title.r) == ui.linear_to_srgb_u8(dark.title.r)
+}

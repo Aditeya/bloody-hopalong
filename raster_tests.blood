@@ -1,0 +1,91 @@
+namespace bloody_hopalong
+
+test "rasterizer clamps a tiny buffer" {
+    provide { std.tasks.PoolTasks } {
+        let sim = HopalongSim.with_seed(202)
+        let u = build_uniforms(sim, 1.0)
+        let r = Rasterizer.new()
+        r.render(sim, u, 10, 10)
+        assert r.w == 64 && r.h == 36
+        assert r.pixels.len() == 64 * 36 * 4
+        for i in 0..(64u64 * 36u64) {
+            assert r.pixels[i * 4 + 3] == 255u8
+        }
+    }
+}
+
+test "rasterizer output is opaque and deterministic" {
+    provide { std.tasks.PoolTasks } {
+        let sim = HopalongSim.with_seed(202)
+        let u = build_uniforms(sim, 1280.0 / 720.0)
+        let r = Rasterizer.new()
+        r.render(sim, u, 1280, 720)
+        assert r.w == 1280 && r.h == 720
+        assert r.pixels.len() == 1280 * 720 * 4
+        for i in 0..(1280u64 * 720u64) {
+            assert r.pixels[i * 4 + 3] == 255u8
+        }
+        let lit: u64 = 0
+        for i in 0..(640u64 * 360u64) {
+            let off = i * 4
+            if r.pixels[off] > 0u8 || r.pixels[off + 1] > 0u8 || r.pixels[off + 2] > 0u8 { lit += 1 }
+        }
+        assert lit > 1000
+
+        let copy = r.pixels.clone()
+        r.render(sim, u, 1280, 720)
+        for i in 0..copy.len() {
+            assert copy[i] == r.pixels[i]
+        }
+    }
+}
+
+test "rasterizer resizes with the device pixel size" {
+    provide { std.tasks.PoolTasks } {
+        let sim = HopalongSim.with_seed(203)
+        let u = build_uniforms(sim, 1.0)
+        let r = Rasterizer.new()
+        r.render(sim, u, 640, 360)
+        assert r.w == 640 && r.h == 360
+        r.render(sim, u, 2560, 1440)
+        assert r.w == 2560 && r.h == 1440
+        assert r.pixels.len() == 2560 * 1440 * 4
+    }
+}
+
+test "rasterizer moves particles when the simulation advances" {
+    provide { std.tasks.PoolTasks } {
+        let sim = HopalongSim.with_seed(204)
+        sim.settings.points_per_subset = 500
+        sim.settings.subset_count = 2
+        sim.settings.level_count = 2
+        sim.full_rebuild()
+        let u = build_uniforms(sim, 1.7777778)
+        let r = Rasterizer.new()
+        r.render(sim, u, 640, 360)
+        let before = r.pixels.clone()
+        sim.settings.rotation_speed = 2.0
+        sim.update(0.016)
+        let u2 = build_uniforms(sim, 1.7777778)
+        r.render(sim, u2, 640, 360)
+        let changed = false
+        for i in 0..before.len() {
+            if before[i] != r.pixels[i] { changed = true }
+        }
+        assert changed
+    }
+}
+
+test "rasterizer fills a degenerate buffer" {
+    provide { std.tasks.PoolTasks } {
+        let sim = HopalongSim.with_seed(205)
+        let u = build_uniforms(sim, 1.0)
+        let r = Rasterizer.new()
+        r.render(sim, u, 0, 0)
+        assert r.w == 64 && r.h == 36
+        assert r.pixels.len() == 64 * 36 * 4
+        for i in 0..(64u64 * 36u64) {
+            assert r.pixels[i * 4 + 3] == 255u8
+        }
+    }
+}

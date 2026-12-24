@@ -1,0 +1,231 @@
+namespace bloody_hopalong
+
+priv fn approx(a: f32, b: f32, tol: f32) -> bool {
+    std.f32.abs(a - b) < tol
+}
+
+test "hsv_to_rgba red" {
+    let rgba = hsv_to_rgba(0.0, 1.0, 1.0)
+    assert approx(rgba[0], 1.0, 0.01)
+    assert approx(rgba[1], 0.0, 0.01)
+    assert approx(rgba[2], 0.0, 0.01)
+    assert approx(rgba[3], 1.0, 0.01)
+}
+
+test "hsv_to_rgba green" {
+    let rgba = hsv_to_rgba(1.0 / 3.0, 1.0, 1.0)
+    assert approx(rgba[0], 0.0, 0.01)
+    assert approx(rgba[1], 1.0, 0.01)
+    assert approx(rgba[2], 0.0, 0.01)
+}
+
+test "hsv_to_rgba blue" {
+    let rgba = hsv_to_rgba(2.0 / 3.0, 1.0, 1.0)
+    assert approx(rgba[0], 0.0, 0.01)
+    assert approx(rgba[1], 0.0, 0.01)
+    assert approx(rgba[2], 1.0, 0.01)
+}
+
+test "hsv_to_rgba white" {
+    let rgba = hsv_to_rgba(0.5, 0.0, 1.0)
+    assert approx(rgba[0], 1.0, 0.01)
+    assert approx(rgba[1], 1.0, 0.01)
+    assert approx(rgba[2], 1.0, 0.01)
+}
+
+test "hsv_to_rgba_u8 primaries" {
+    assert hsv_to_rgba_u8(0.0, 1.0, 1.0) == [255, 0, 0, 255]
+    assert hsv_to_rgba_u8(0.5, 0.0, 1.0) == [255, 255, 255, 255]
+    assert hsv_to_rgba_u8(0.0, 1.0, 0.0) == [0, 0, 0, 255]
+}
+
+test "sim default settings" {
+    let settings = SimSettings {}
+    assert settings.speed == DEFAULT_SPEED
+    assert settings.rotation_speed == DEFAULT_ROTATION_SPEED
+    assert settings.camera_fov == DEFAULT_FOV
+    assert settings.points_per_subset == DEFAULT_POINTS_SUBSET
+    assert settings.subset_count == DEFAULT_SUBSETS
+    assert settings.level_count == DEFAULT_LEVELS
+    assert settings.mouse_locked
+}
+
+test "sim with_seed starts populated" {
+    let sim = HopalongSim.with_seed(42)
+    assert sim.total_particles() > 0
+    assert !sim.particle_sets.is_empty()
+    assert !sim.orbit_subsets.is_empty()
+    assert !sim.hue_values.is_empty()
+}
+
+test "total particles math" {
+    let sim = HopalongSim.with_seed(1)
+    let expected = sim.settings.level_count * sim.settings.subset_count * sim.settings.points_per_subset
+    assert sim.total_particles() == expected
+}
+
+test "full rebuild consistency" {
+    let sim = HopalongSim.with_seed(2)
+    sim.full_rebuild()
+    assert sim.orbit_subsets.len() == sim.settings.subset_count
+    assert sim.hue_values.len() == sim.settings.subset_count
+    assert sim.particle_sets.len() == sim.settings.level_count * sim.settings.subset_count
+    for subset in sim.orbit_subsets {
+        assert !subset.is_empty()
+        assert subset.len() == sim.settings.points_per_subset
+    }
+}
+
+test "camera clamping" {
+    let sim = HopalongSim.with_seed(3)
+    sim.settings.mouse_locked = false
+    sim.mouse_x = 10000.0
+    sim.mouse_y = 10000.0
+    sim.update(0.016)
+    assert std.f32.abs(sim.camera_x) <= CAMERA_BOUND
+    assert std.f32.abs(sim.camera_y) <= CAMERA_BOUND
+}
+
+test "orbit points are finite" {
+    let params = OrbitParams { a: 0.0, b: 1.0, c: 10.0, d: 5.0, e: 6.0 }
+    let subsets = generate_orbit(params, 3, 1000, 7)
+    assert subsets.len() == 3
+    for subset in subsets {
+        assert subset.len() == 1000
+        for point in subset {
+            assert std.f32.is_finite(point[0])
+            assert std.f32.is_finite(point[1])
+            assert !std.f32.is_nan(point[0])
+            assert !std.f32.is_nan(point[1])
+        }
+    }
+}
+
+test "reset defaults" {
+    let sim = HopalongSim.with_seed(4)
+    sim.settings.speed = 100.0
+    sim.settings.points_per_subset = 100
+    sim.reset_defaults()
+    assert sim.settings.speed == DEFAULT_SPEED
+    assert sim.settings.points_per_subset == DEFAULT_POINTS_SUBSET
+}
+
+test "sim update changes state" {
+    let sim = HopalongSim.with_seed(5)
+    let initial_z = sim.particle_sets[0].z_position
+    let initial_rotation = sim.particle_sets[0].z_rotation
+    sim.update(0.1)
+    assert sim.particle_sets[0].z_position != initial_z || sim.particle_sets[0].z_rotation != initial_rotation
+}
+
+test "parameter change consistency" {
+    let sim = HopalongSim.with_seed(6)
+    sim.settings.points_per_subset = 1000
+    sim.settings.subset_count = 2
+    sim.settings.level_count = 2
+    sim.full_rebuild()
+    assert sim.orbit_subsets.len() == 2
+    assert sim.particle_sets.len() == 4
+    assert sim.total_particles() == 4000
+}
+
+test "dt independence" {
+    let sim = HopalongSim.with_seed(7)
+    sim.settings.mouse_locked = true
+    sim.regen_timer = -1000.0
+    let speed: f32 = 10.0
+    sim.settings.speed = speed
+    sim.settings.rotation_speed = 0.0
+    let initial_z: f32 = -500.0
+    sim.particle_sets[0].z_position = initial_z
+
+    let dt: f32 = 0.016
+    sim.update(dt)
+    let expected_movement = speed * dt
+    let actual_movement = sim.particle_sets[0].z_position - initial_z
+    assert std.f32.abs(actual_movement - expected_movement) < 0.001
+
+    let sim2 = HopalongSim.with_seed(8)
+    sim2.settings.mouse_locked = true
+    sim2.regen_timer = -1000.0
+    sim2.settings.speed = speed
+    sim2.settings.rotation_speed = 0.0
+    sim2.particle_sets[0].z_position = initial_z
+    sim2.update(dt / 2.0)
+    sim2.update(dt / 2.0)
+    let two_step_movement = sim2.particle_sets[0].z_position - initial_z
+    assert std.f32.abs(actual_movement - two_step_movement) < 0.001
+}
+
+test "dt clamping" {
+    let sim = HopalongSim.with_seed(9)
+    sim.settings.speed = 1000.0
+    let initial_z = sim.particle_sets[0].z_position
+    sim.update(1.0)
+    let movement = sim.particle_sets[0].z_position - initial_z
+    let expected_max_movement = 1000.0 * MAX_DT
+    assert movement <= expected_max_movement * 1.01
+}
+
+test "build set metadata" {
+    let sim = HopalongSim.with_seed(10)
+    let metadata = sim.build_set_metadata()
+    assert metadata.len() == sim.particle_sets.len()
+    for i in 0..metadata.len() {
+        let meta = metadata[i]
+        let ps = sim.particle_sets[i]
+        assert std.f32.abs(meta.z_position - ps.z_position) < 0.001
+        let (s, c) = std.f32.sin_cos(ps.z_rotation)
+        assert std.f32.abs(meta.sin_rotation - s) < 0.001
+        assert std.f32.abs(meta.cos_rotation - c) < 0.001
+        assert meta.orbit_offset == (i * sim.settings.points_per_subset).to_u32()
+        assert std.f32.abs(meta.color[0] - ps.cached_color[0].to_f32() / 255.0) < 0.01
+        assert std.f32.abs(meta.color[3] - 1.0) < 0.01
+    }
+}
+
+test "build orbit data" {
+    let sim = HopalongSim.with_seed(11)
+    let orbit_data = sim.build_orbit_data()
+    let expected_len = sim.particle_sets.len() * sim.settings.points_per_subset
+    assert orbit_data.len() == expected_len
+    for point in orbit_data {
+        assert std.f32.is_finite(point[0])
+        assert std.f32.is_finite(point[1])
+    }
+}
+
+test "orbit version increments" {
+    let sim = HopalongSim.with_seed(12)
+    let initial_version = sim.orbit_version
+    sim.regenerate_orbit()
+    assert sim.orbit_version == initial_version + 1
+    sim.full_rebuild()
+    assert sim.orbit_version == initial_version + 2
+}
+
+test "set metadata size" {
+    assert std.mem.size_of<SetMetadata>() == 32
+    assert std.mem.align_of<SetMetadata>() == 4
+}
+
+test "wraparound rebakes orbit points and hue" {
+    let sim = HopalongSim.with_seed(13)
+    sim.settings.speed = 0.0
+    sim.settings.rotation_speed = 0.0
+    sim.regenerate_orbit()
+    // Every set is flagged for lazy update and none has wrapped yet.
+    for ps in sim.particle_sets {
+        assert ps.needs_update
+    }
+    let first_hue = sim.particle_sets[0].hue
+    let target_hue = sim.hue_values[0]
+    // Push the first set past the camera with one wrap.
+    sim.particle_sets[0].z_position = sim.camera_z + 1.0
+    sim.update(0.016)
+    assert sim.particle_sets[0].z_position < 0.0
+    assert sim.particle_sets[0].hue == target_hue
+    assert !sim.particle_sets[0].needs_update
+    assert sim.particle_sets[0].hue == target_hue
+    let _ = first_hue
+}

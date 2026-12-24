@@ -1,0 +1,81 @@
+/// System appearance probe and the adaptive light/dark UI palette.
+namespace bloody_hopalong
+
+/// Native appearance probe: 1 when the desktop uses dark mode, 0 when it uses light mode.
+pub extern service ThemeProbe {
+    fn system_is_dark() -> i32 = "hopalong_system_is_dark";
+}
+
+pub fn system_is_dark() -> bool needs { ThemeProbe } {
+    ThemeProbe.system_is_dark() != 0
+}
+
+pub fn system_theme() -> ui.tokens.Theme needs { ThemeProbe } {
+    if system_is_dark() { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+}
+
+/// Panel and overlay colors for one appearance (ported from the Rust `ThemeColors`).
+@derive(Copy)
+pub struct Palette {
+    pub panel_bg: ui.Color
+    pub panel_border: ui.Color
+    pub title: ui.Color
+    pub section: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub accent: ui.Color
+    pub button_bg: ui.Color
+    pub button_hover: ui.Color
+    pub button_border: ui.Color
+    pub reset: ui.Color
+    pub quit: ui.Color
+    pub fps_green: ui.Color
+    pub fps_bg: ui.Color
+}
+
+pub fn Palette.for_theme(theme: ui.tokens.Theme) -> Palette {
+    match theme {
+        .Dark => Palette.dark()
+        .Light => Palette.light()
+    }
+}
+
+/// Cosmic dark palette with deep blues.
+pub fn Palette.dark() -> Palette {
+    Palette {
+        panel_bg: ui.Color.from_rgb(0x0a0a14u32, 0.88)
+        panel_border: ui.Color.from_rgb(0x464682u32, 0.45)
+        title: ui.Color.from_rgb(0xffffffu32, 1.0)
+        section: ui.Color.from_rgb(0x96aaffu32, 1.0)
+        text: ui.Color.from_rgb(0xd2d2e1u32, 1.0)
+        muted: ui.Color.from_rgb(0x82829bu32, 1.0)
+        accent: ui.Color.from_rgb(0x6478dcu32, 1.0)
+        button_bg: ui.Color.from_rgb(0x1e1e32u32, 0.85)
+        button_hover: ui.Color.from_rgb(0x2d2d4bu32, 0.9)
+        button_border: ui.Color.from_rgb(0x464682u32, 0.6)
+        reset: ui.Color.from_rgb(0xd2b43cu32, 1.0)
+        quit: ui.Color.from_rgb(0xaa4141u32, 1.0)
+        fps_green: ui.Color.from_rgb(0x50f078u32, 1.0)
+        fps_bg: ui.Color.from_rgb(0x000000u32, 0.72)
+    }
+}
+
+/// Light palette with solid, high-contrast panels.
+pub fn Palette.light() -> Palette {
+    Palette {
+        panel_bg: ui.Color.from_rgb(0xf5f5fau32, 0.94)
+        panel_border: ui.Color.from_rgb(0xb4b4c8u32, 0.7)
+        title: ui.Color.from_rgb(0x141423u32, 1.0)
+        section: ui.Color.from_rgb(0x324bb4u32, 1.0)
+        text: ui.Color.from_rgb(0x1e1e2du32, 1.0)
+        muted: ui.Color.from_rgb(0x646478u32, 1.0)
+        accent: ui.Color.from_rgb(0x3c5ac8u32, 1.0)
+        button_bg: ui.Color.from_rgb(0xffffffu32, 1.0)
+        button_hover: ui.Color.from_rgb(0xf0f0f5u32, 1.0)
+        button_border: ui.Color.from_rgb(0xb4b4c8u32, 0.8)
+        reset: ui.Color.from_rgb(0xb48c14u32, 1.0)
+        quit: ui.Color.from_rgb(0xa03232u32, 1.0)
+        fps_green: ui.Color.from_rgb(0x28a03cu32, 1.0)
+        fps_bg: ui.Color.from_rgb(0xffffffe0u32, 0.9)
+    }
+}

@@ -1,0 +1,14 @@
+namespace bloody_hopalong
+
+test "uniforms carry camera and layout metadata" {
+    let sim = HopalongSim.with_seed(100)
+    let u = build_uniforms(sim, 16.0 / 9.0)
+    assert u.points_per_subplot == 4000
+    assert u.total_sets == 49
+    assert u.sprite_size == SPRITE_SIZE
+    assert u.fog_density == FOG_DENSITY
+    assert u.camera_pos.x == 0.0
+    assert u.camera_pos.y == 0.0
+    assert u.camera_pos.z == SCALE_FACTOR / 2.0
+    assert math.Mat4.is_finite(u.view_proj)
+}

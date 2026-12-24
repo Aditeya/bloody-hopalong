@@ -1,0 +1,488 @@
+/// Desktop application: simulation loop, software particle rasterizer, settings panel,
+/// keyboard shortcuts, and FPS overlay.
+namespace bloody_hopalong
+
+@derive(Copy, Show)
+pub enum Msg {
+    ToggleSettings
+    SpeedUp
+    SpeedDown
+    RotateUp
+    RotateDown
+    ResetDefaults
+    ToggleMouseLock
+    CenterCamera
+    ToggleCenter
+    ToggleFullscreen
+    ToggleFps
+    ToggleGpu
+    Quit
+    Pointer { x: f32, y: f32 }
+    SetSpeed { value: f32 }
+    SetRotation { value: f32 }
+    SetFov { value: f32 }
+    SetPointsK { value: f32 }
+    SetSubsets { value: f32 }
+    SetLevels { value: f32 }
+}
+
+@derive(Copy)
+pub struct FpsWindow {
+    times: [f32; 60] = [0.0; 60]
+    next: u64 = 0
+    count: u64 = 0
+}
+
+pub fn FpsWindow.push(mut w: FpsWindow, dt: f32) {
+    w.times[w.next] = dt
+    w.next = (w.next + 1) % 60
+    if w.count < 60 { w.count += 1 }
+}
+
+pub fn FpsWindow.fps(w: FpsWindow) -> f32 {
+    if w.count == 0 { return 0.0 }
+    let sum: f32 = 0.0
+    for i in 0..w.count { sum += w.times[i] }
+    let avg = sum / w.count.to_f32()
+    if avg > 0.0 { 1.0 / avg } else { 0.0 }
+}
+
+pub struct AppState {
+    pub sim: HopalongSim
+    pub show_settings: bool
+    pub show_fps: bool
+    pub vp_w: f32
+    pub vp_h: f32
+    pub raster: Rasterizer
+    pub image: ui.ImageId
+    pub fps_window: FpsWindow
+    pub theme: ui.tokens.Theme
+    /// Last FPS number sent to the overlay; a change requests a scene rebuild.
+    pub fps_shown: u64
+    /// GPU particle prototype (`--gpu`, key G, or the Info checkbox).
+    pub gpu: bool
+    pub gpu_points: Vec<f32>
+    pub gpu_meta: Vec<f32>
+    /// Orbit version last uploaded for each set, and the configured GPU buffer layout.
+    pub gpu_baked: Vec<u64>
+    pub gpu_cfg_ok: bool
+    pub gpu_cfg_sets: u64
+    pub gpu_cfg_pps: u64
+}
+
+pub fn AppState.new() -> AppState needs { std.sys.Clock } {
+    AppState {
+        sim: HopalongSim.new()
+        show_settings: false
+        show_fps: false
+        vp_w: 1280.0
+        vp_h: 720.0
+        raster: Rasterizer.new()
+        image: ui.ImageId.none()
+        fps_window: FpsWindow {}
+        theme: ui.tokens.Theme.Dark
+        fps_shown: 0
+        gpu: false
+        gpu_points: []
+        gpu_meta: []
+        gpu_baked: []
+        gpu_cfg_ok: false
+        gpu_cfg_sets: 0
+        gpu_cfg_pps: 0
+    }
+}
+
+/// Advances the simulation, rasterizes the particle field, and uploads it as the frame image.
+pub fn step_frame(mut s: AppState, dt: f32, vp_w: f32, vp_h: f32, mut sh: ui.Window) needs { ui.WindowHost, std.tasks.Tasks, GpuParticles } {
+    if vp_w > 0.0 && vp_h > 0.0 {
+        s.vp_w = vp_w
+        s.vp_h = vp_h
+    }
+    if dt > 0.0 { s.fps_window.push(dt) }
+    s.sim.update(dt)
+    if s.gpu {
+        // GPU particles: the Metal post pass draws them; the CPU rasterizer stays idle.
+        gpu_send_frame(mut s)
+        return
+    }
+    let uniforms = build_uniforms(s.sim, s.vp_w / s.vp_h)
+    // Render at the device pixel size so the 1:1 image stays sharp on Retina displays.
+    let px = sh.pixel_size()
+    let bw = px.w.to_u64()
+    let bh = px.h.to_u64()
+    if bw == 0 || bh == 0 {
+        bw = s.vp_w.to_u64()
+        bh = s.vp_h.to_u64()
+    }
+    s.raster.render(s.sim, uniforms, bw, bh)
+    s.image = sh.replace_image(s.image, s.raster.pixels.view_of(), s.raster.w, s.raster.h)
+}
+
+// ── Update ─────────────────────────────────────────────────────────────────────
+
+pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        Msg.Pointer { x, y } => {
+            s.sim.mouse_x = x - s.vp_w * 0.5
+            s.sim.mouse_y = y - s.vp_h * 0.5
+        }
+        Msg.ToggleSettings => s.show_settings = !s.show_settings
+        Msg.SpeedUp => s.sim.settings.speed += 15.0
+        Msg.SpeedDown => s.sim.settings.speed = std.f32.max(s.sim.settings.speed - 15.0, 0.0)
+        Msg.RotateUp => s.sim.settings.rotation_speed += 0.03
+        Msg.RotateDown => s.sim.settings.rotation_speed -= 0.03
+        Msg.ResetDefaults => s.sim.reset_defaults()
+        Msg.ToggleMouseLock => s.sim.settings.mouse_locked = !s.sim.settings.mouse_locked
+        Msg.CenterCamera => s.sim.center_camera()
+        Msg.ToggleCenter => {
+            let centered = s.sim.settings.mouse_locked
+                && std.f32.abs(s.sim.camera_x) < 1.0
+                && std.f32.abs(s.sim.camera_y) < 1.0
+            if centered {
+                s.sim.settings.mouse_locked = false
+            } else {
+                s.sim.camera_x = 0.0
+                s.sim.camera_y = 0.0
+                s.sim.mouse_x = 0.0
+                s.sim.mouse_y = 0.0
+                s.sim.settings.mouse_locked = true
+            }
+        }
+        Msg.ToggleFullscreen => cmds.fullscreen()
+        Msg.ToggleFps => s.show_fps = !s.show_fps
+        Msg.ToggleGpu => s.gpu = !s.gpu
+        Msg.Quit => cmds.quit()
+        Msg.SetSpeed { value } => s.sim.settings.speed = std.f32.clamp(value * 60.0, 0.0, 3000.0)
+        Msg.SetRotation { value } => s.sim.settings.rotation_speed = (value * 60.0) / -2000.0
+        Msg.SetFov { value } => s.sim.settings.camera_fov = std.f32.clamp(value, 10.0, 120.0)
+        Msg.SetPointsK { value } => {
+            let n = std.f32.round(value * 1000.0).to_u64()
+            if n >= 1 && n != s.sim.settings.points_per_subset {
+                s.sim.settings.points_per_subset = n
+                s.sim.full_rebuild()
+            }
+        }
+        Msg.SetSubsets { value } => {
+            let n = std.f32.round(value).to_u64()
+            if n >= 1 && n != s.sim.settings.subset_count {
+                s.sim.settings.subset_count = n
+                s.sim.full_rebuild()
+            }
+        }
+        Msg.SetLevels { value } => {
+            let n = std.f32.round(value).to_u64()
+            if n >= 1 && n != s.sim.settings.level_count {
+                s.sim.settings.level_count = n
+                s.sim.full_rebuild()
+            }
+        }
+    }
+}
+
+impl ui.App<Msg> for AppState {
+    fn draw(s: AppState, mut v: ui.View<Msg>) {
+        draw(s, mut v)
+    }
+    fn on(mut s: AppState, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        update(mut s, move msg, mut cmds)
+    }
+}
+
+// ── Layout helpers ─────────────────────────────────────────────────────────────
+
+pub fn format_number(n: u64) -> str {
+    let s = "$n"
+    let len = s.len()
+    let out = ""
+    let first = len % 3
+    if first > 0 { out.push(s[0..first]) }
+    let i = first
+    while i < len {
+        if out.len() > 0 { out.push(",") }
+        out.push(s[i..i + 3])
+        i += 3
+    }
+    out
+}
+
+priv fn slider_row<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    label_key: str,
+    slider_key: str,
+    label: str,
+    value: f32,
+    spec: ui.kit.SliderSpec,
+    theme: ui.tokens.Theme,
+    label_style: ui.StyleId,
+    on_change: |f32| -> Msg,
+) {
+    v.text(label_key, label, label_style)
+    ui.kit.slider(mut v, slider_key, label, value, spec, theme, on_change)
+}
+
+// ── Draw ───────────────────────────────────────────────────────────────────────
+
+pub fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let theme = s.theme
+    let p = Palette.for_theme(theme)
+    let bg_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 1.0)) })
+    let show_settings = s.show_settings
+    let show_fps = s.show_fps
+    let sim_settings = s.sim.settings
+    let camera_x = s.sim.camera_x
+    let camera_y = s.sim.camera_y
+    let total = s.sim.total_particles()
+    let image = s.image
+    let gpu = s.gpu
+
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        // Keyboard shortcuts.
+        v.key(ui.KeyIn.Tab, ui.Mods {}, Msg.ToggleSettings)
+        v.key(ui.KeyIn.Up, ui.Mods {}, Msg.SpeedUp)
+        v.key(ui.KeyIn.Down, ui.Mods {}, Msg.SpeedDown)
+        v.key(ui.KeyIn.Left, ui.Mods {}, Msg.RotateUp)
+        v.key(ui.KeyIn.Right, ui.Mods {}, Msg.RotateDown)
+        v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods {}, Msg.ResetDefaults)
+        v.key(ui.KeyIn.Char { ch: 'l' }, ui.Mods {}, Msg.ToggleMouseLock)
+        v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods {}, Msg.CenterCamera)
+        v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods {}, Msg.ToggleFullscreen)
+        v.key(ui.KeyIn.Char { ch: 'g' }, ui.Mods {}, Msg.ToggleGpu)
+        v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.Quit)
+
+        // Black canvas, then the rasterized particle field (CPU image or GPU post pass).
+        v.rect("bg", ui.Box { style: bg_style, w: .Fill, h: .Fill })
+        if !gpu && !image.is_none() {
+            v.image("stage", ui.Size { w: s.vp_w, h: s.vp_h }, image)
+        }
+        v.on_input(|move e| -> ui.Reply<Msg> {
+            if e.kind is .Move {
+                .Send(Msg.Pointer { x: e.x, y: e.y })
+            } else {
+                .Pass
+            }
+        })
+
+        if show_settings {
+            let panel_style = v.style(ui.Style {
+                bg: .Some(p.panel_bg)
+                border_w: 1.0
+                border: .Some(p.panel_border)
+                radius: 8.0
+                pad: ui.Insets.all(14.0)
+            })
+            let title_style = v.style(ui.Style {
+                color: .Some(p.title)
+                font: ui.Font.sized(18.0, ui.FACE_BOLD)
+            })
+            let section_style = v.style(ui.Style {
+                color: .Some(p.section)
+                font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+            })
+            let label_style = v.style(ui.Style {
+                color: .Some(p.text)
+                font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+            })
+            let muted_style = v.style(ui.Style {
+                color: .Some(p.muted)
+                font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+            })
+            let accent_style = v.style(ui.Style {
+                color: .Some(p.section)
+                font: ui.Font.sized(11.0, ui.FACE_MONO)
+            })
+            let reset_style = v.style(ui.Style {
+                bg: .Some(p.button_bg)
+                hover_bg: .Some(p.button_hover)
+                border_w: 1.0
+                border: .Some(p.button_border)
+                radius: 4.0
+                color: .Some(p.reset)
+                font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+            })
+            let quit_style = v.style(ui.Style {
+                bg: .Some(p.button_bg)
+                hover_bg: .Some(p.button_hover)
+                border_w: 1.0
+                border: .Some(p.button_border)
+                radius: 4.0
+                color: .Some(p.quit)
+                font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+            })
+            let panel_h = std.f32.max(s.vp_h - 16.0, 160.0)
+            let holder_style = v.style(ui.Style { pad: ui.Insets.all(8.0) })
+            let slider_w = 252.0
+
+            v.stack("panel_layer", ui.Box { w: .Fill, h: .Fill, style: holder_style }, |mut v| {
+                v.col("panel", ui.Box { w: .Fixed { pt: 280.0 }, h: .Fixed { pt: panel_h }, gap: 5.0, style: panel_style }, |mut v| {
+                    v.text("title", "Hopalong Orbits", title_style)
+                    v.scroll("body", ui.Box { w: .Fill, h: .Fill, gap: 5.0 }, |mut v| {
+                        // ── Simulation ──
+                        v.text("sec_sim", "Simulation", section_style)
+                        slider_row(mut v, "speed_lbl", "speed", "Speed", sim_settings.speed / 60.0,
+                            ui.kit.SliderSpec { min: 0.0, max: 50.0, step: 0.25, width: slider_w }, theme, label_style,
+                            |value| Msg.SetSpeed { value })
+                        slider_row(mut v, "rot_lbl", "rot", "Rotation Speed", (sim_settings.rotation_speed * -2000.0) / 60.0,
+                            ui.kit.SliderSpec { min: -100.0, max: 100.0, step: 1.0, width: slider_w }, theme, label_style,
+                            |value| Msg.SetRotation { value })
+
+                        // ── Camera ──
+                        v.text("sec_cam", "Camera", section_style)
+                        slider_row(mut v, "fov_lbl", "fov", "Field of View", sim_settings.camera_fov,
+                            ui.kit.SliderSpec { min: 10.0, max: 120.0, step: 1.0, width: slider_w }, theme, label_style,
+                            |value| Msg.SetFov { value })
+                        ui.kit.checkbox(mut v, "mouse_locked", "Mouse Locked",
+                            if sim_settings.mouse_locked { .Checked } else { .Unchecked },
+                            Msg.ToggleMouseLock, theme)
+                        let is_centered = sim_settings.mouse_locked
+                            && std.f32.abs(camera_x) < 1.0
+                            && std.f32.abs(camera_y) < 1.0
+                        ui.kit.checkbox(mut v, "center_cam", "Center Camera",
+                            if is_centered { .Checked } else { .Unchecked },
+                            Msg.ToggleCenter, theme)
+
+                        // ── Particles ──
+                        v.text("sec_particles", "Particles", section_style)
+                        slider_row(mut v, "pts_lbl", "points", "Points per Subset (thousands)", sim_settings.points_per_subset.to_f32() / 1000.0,
+                            ui.kit.SliderSpec { min: 1.0, max: 50.0, step: 1.0, width: slider_w }, theme, label_style,
+                            |value| Msg.SetPointsK { value })
+                        slider_row(mut v, "subsets_lbl", "subsets", "Subset Count", sim_settings.subset_count.to_f32(),
+                            ui.kit.SliderSpec { min: 1.0, max: 10.0, step: 1.0, width: slider_w }, theme, label_style,
+                            |value| Msg.SetSubsets { value })
+                        slider_row(mut v, "levels_lbl", "levels", "Level Count", sim_settings.level_count.to_f32(),
+                            ui.kit.SliderSpec { min: 1.0, max: 10.0, step: 1.0, width: slider_w }, theme, label_style,
+                            |value| Msg.SetLevels { value })
+                        v.text("total", "Total: ${format_number(total)}", muted_style)
+
+                        // ── Info ──
+                        v.text("sec_info", "Info", section_style)
+                        ui.kit.checkbox(mut v, "show_fps", "Show FPS Counter",
+                            if show_fps { .Checked } else { .Unchecked }, Msg.ToggleFps, theme)
+                        ui.kit.checkbox(mut v, "gpu_particles", "GPU Particles",
+                            if gpu { .Checked } else { .Unchecked }, Msg.ToggleGpu, theme)
+
+                        // ── Actions ──
+                        v.button_box("reset", "Reset Defaults", .Fill, .Fixed { pt: 28.0 }, reset_style, Msg.ResetDefaults)
+                        v.button_box("quit", "Quit", .Fill, .Fixed { pt: 24.0 }, quit_style, Msg.Quit)
+
+                        // ── Keyboard Shortcuts ──
+                        v.text("sec_keys", "Keyboard Shortcuts", section_style)
+                        let shortcuts: [str; 8] = [
+                            "Tab  Toggle this panel",
+                            "Up / Down  Adjust speed",
+                            "Left / Right  Adjust rotation",
+                            "L  Lock mouse",
+                            "C  Centre + lock",
+                            "R  Reset defaults",
+                            "F  Toggle fullscreen",
+                            "Q  Quit",
+                        ]
+                        for i in 0..shortcuts.len() {
+                            v.text("shortcut_${i}", shortcuts[i], accent_style)
+                        }
+                    })
+                })
+            })
+        }
+
+        // FPS overlay (top-right).
+        if show_fps {
+            let fps_style = v.style(ui.Style {
+                color: .Some(p.fps_green)
+                font: ui.Font.aligned(13.0, ui.FACE_MONO, .Center)
+            })
+            let pill_style = v.style(ui.Style {
+                bg: .Some(p.fps_bg)
+                radius: 5.0
+            })
+            v.row("fps_row", ui.Box { w: .Fill, h: .Hug, justify: .End, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 10.0, right: 14.0, bottom: 0.0 } }) }, |mut v| {
+                v.stack("fps_pill", ui.Box { w: .Fixed { pt: 78.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, style: pill_style }, |mut v| {
+                    v.text("fps", "${std.f32.round(s.fps_window.fps()).to_u64()} FPS", fps_style)
+                })
+            })
+        }
+    })
+}
+
+// ── Event loop ─────────────────────────────────────────────────────────────────
+
+pub fn run(start_gpu: bool) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemeProbe, std.tasks.Tasks, GpuParticles } {
+    let dark = system_is_dark()
+    let first_theme = if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    let sh = ui.Window.open(1280.0, 720.0, "Hopalong Orbits Visualizer", first_theme, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2u8 }
+    defer sh.close()
+    let scene = ui.Scene.open<Msg>(128, 1280.0, 720.0)
+    let state = AppState.new()
+    state.theme = first_theme
+    state.gpu = start_gpu
+    let gpu_attached = false
+    let gpu_sprite_sent = false
+    let text = ui.OutlineText { advance: 8.0 }
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let timer = std.time.Timer.start()
+    let last_ns = timer.elapsed_ns()
+    let frames: u64 = 0
+    let open = true
+    let wait_ms: u64 = 6
+    while open {
+        open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
+            sh.poll_inputs(wait_ms, mut into, mut scene, mut state, text)
+        }
+        if open {
+            let frame_start = timer.elapsed_ns()
+            // Follow the desktop appearance; a probe every 30 frames keeps the switch prompt.
+            frames += 1
+            if frames % 30 == 0 {
+                let now_dark = system_is_dark()
+                if now_dark != dark {
+                    dark = now_dark
+                    state.theme = if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+                    let _ = sh.set_theme(state.theme)
+                    scene.invalidate()
+                }
+            }
+            let now = timer.elapsed_ns()
+            let dt = if now > last_ns { (now - last_ns).to_f32() / 1_000_000_000.0 } else { 0.0 }
+            last_ns = now
+            let vp = scene.vp()
+            if state.gpu != gpu_attached {
+                if state.gpu {
+                    if !gpu_sprite_sent {
+                        let _ = gpu_upload_sprite(state.raster.sprite)
+                        gpu_sprite_sent = true
+                    }
+                    let _ = GpuParticles.attach(sh.host_handle(), 1i32)
+                } else {
+                    let _ = GpuParticles.attach(sh.host_handle(), 0i32)
+                }
+                gpu_attached = state.gpu
+                scene.invalidate()
+            }
+            step_frame(mut state, dt, vp.w, vp.h, mut sh)
+            if state.show_fps {
+                let shown = std.f32.round(state.fps_window.fps()).to_u64()
+                if shown != state.fps_shown {
+                    state.fps_shown = shown
+                    scene.invalidate()
+                }
+            }
+            let kind = scene.step(state, mut sh, text)
+            let present_kind = if kind is ui.engine.FrameKind.Idle { ui.engine.FrameKind.Paint } else { kind }
+            let _ = sh.present(mut scene, present_kind, true)
+            // Pace to 60 Hz: a slow frame leaves only a short poll, a fast one waits longer.
+            let work_ms = (timer.elapsed_ns() - frame_start) / 1_000_000
+            if work_ms >= 16 {
+                wait_ms = 1
+            } else if work_ms + 6 >= 16 {
+                wait_ms = 16 - work_ms
+            } else {
+                wait_ms = 6
+            }
+        }
+    }
+    if gpu_attached {
+        let _ = GpuParticles.attach(sh.host_handle(), 0i32)
+    }
+    0u8
+}

@@ -1,0 +1,194 @@
+namespace bloody_hopalong
+
+test "format_number groups thousands" {
+    assert format_number(0) == "0"
+    assert format_number(999) == "999"
+    assert format_number(1000) == "1,000"
+    assert format_number(4000) == "4,000"
+    assert format_number(196000) == "196,000"
+    assert format_number(1234567) == "1,234,567"
+}
+
+test "fps window averages frame times" {
+    let fw = FpsWindow {}
+    assert fw.fps() == 0.0
+    for _ in 0..60 { fw.push(1.0 / 60.0) }
+    assert std.f32.abs(fw.fps() - 60.0) < 0.01
+    fw.push(1.0 / 30.0)
+    assert fw.fps() < 60.0 && fw.fps() > 55.0
+}
+
+test "update handles shortcut and settings messages" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.new()
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .ToggleSettings, mut cmds)
+        assert s.show_settings
+        update(mut s, .ToggleFps, mut cmds)
+        assert s.show_fps
+        let speed0 = s.sim.settings.speed
+        update(mut s, .SpeedUp, mut cmds)
+        assert s.sim.settings.speed == speed0 + 15.0
+        update(mut s, .SpeedDown, mut cmds)
+        assert s.sim.settings.speed == speed0
+        update(mut s, .SetFov { value: 500.0 }, mut cmds)
+        assert s.sim.settings.camera_fov == 120.0
+        update(mut s, .SetFov { value: 1.0 }, mut cmds)
+        assert s.sim.settings.camera_fov == 10.0
+        update(mut s, .Pointer { x: 740.0, y: 310.0 }, mut cmds)
+        assert s.sim.mouse_x == 100.0
+        assert s.sim.mouse_y == -50.0
+        update(mut s, .ToggleMouseLock, mut cmds)
+        assert !s.sim.settings.mouse_locked
+        update(mut s, .CenterCamera, mut cmds)
+        assert s.sim.camera_x == 0.0 && s.sim.camera_y == 0.0 && s.sim.settings.mouse_locked
+        update(mut s, .SetPointsK { value: 2.0 }, mut cmds)
+        assert s.sim.settings.points_per_subset == 2000
+        assert s.sim.particle_sets.len() == 49
+        update(mut s, .SetSubsets { value: 3.0 }, mut cmds)
+        assert s.sim.settings.subset_count == 3
+        assert s.sim.orbit_subsets.len() == 3
+        update(mut s, .SetLevels { value: 2.0 }, mut cmds)
+        assert s.sim.settings.level_count == 2
+        assert s.sim.particle_sets.len() == 6
+        update(mut s, .ResetDefaults, mut cmds)
+        assert s.sim.settings.points_per_subset == DEFAULT_POINTS_SUBSET
+        assert s.sim.settings.subset_count == DEFAULT_SUBSETS
+        assert s.sim.settings.level_count == DEFAULT_LEVELS
+        update(mut s, .Quit, mut cmds)
+        assert cmds.len() == 1
+    }
+}
+
+test "step_frame advances the simulation and changes pixels" {
+    provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if ui.host_capabilities().is_empty() { return }
+        let gsh = ui.Window.open(320.0, 180.0, "hopalong-step", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        defer gsh.close()
+        let s = AppState.new()
+        step_frame(mut s, 0.016, 320.0, 180.0, mut gsh)
+        assert !s.image.is_none()
+        assert s.raster.w == 320 && s.raster.h == 180
+        assert s.fps_window.count == 1
+        let z0 = s.sim.particle_sets[0].z_position
+        let before = s.raster.pixels.clone()
+        step_frame(mut s, 0.016, 320.0, 180.0, mut gsh)
+        assert s.sim.particle_sets[0].z_position != z0
+        let changed = false
+        for i in 0..before.len() {
+            if before[i] != s.raster.pixels[i] { changed = true }
+        }
+        assert changed
+        // Every output pixel is opaque: the image covers the black canvas.
+        for i in 0..(s.raster.w * s.raster.h) {
+            assert s.raster.pixels[i * 4 + 3] == 255u8
+        }
+    }
+}
+
+test "app renders particles and settings panel headless" {
+    provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if ui.host_capabilities().is_empty() { return }
+        let gsh = ui.Window.open(640.0, 360.0, "hopalong-test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        defer gsh.close()
+        assert gsh.is_open()
+        let scene = ui.Scene.open<Msg>(64, 640.0, 360.0)
+        let st = AppState.new()
+        let text = ui.OutlineText { advance: 8.0 }
+        step_frame(mut st, 0.016, 640.0, 360.0, mut gsh)
+        scene.invalidate()
+        let kind = scene.step(st, mut gsh, text)
+        let _ = gsh.present_offscreen(mut scene, kind, scene.wants_frame())
+        let px: buf<u8> = std.buf.filled<u8>(640 * 360 * 4, 0u8)
+        let got = {
+            let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, 640 * 360 * 4)
+            gsh.read_pixels(mut dst)
+        }
+        assert got == 640 * 360 * 4
+        let lit: u64 = 0
+        for i in 0..(640u64 * 360u64) {
+            let off = i * 4
+            if px[off] > 12u8 || px[off + 1] > 12u8 || px[off + 2] > 12u8 { lit += 1 }
+        }
+        assert lit > 2000
+
+        st.show_settings = true
+        step_frame(mut st, 0.016, 640.0, 360.0, mut gsh)
+        scene.invalidate()
+        let kind2 = scene.step(st, mut gsh, text)
+        let _ = gsh.present_offscreen(mut scene, kind2, scene.wants_frame())
+        let got2 = {
+            let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, 640 * 360 * 4)
+            gsh.read_pixels(mut dst)
+        }
+        assert got2 == 640 * 360 * 4
+        // The panel fills the top-left with its dark blue background.
+        let panel_px: u64 = 0
+        let total_px: u64 = 200u64 * 300u64
+        for y in 20u64..320u64 {
+            for x in 20u64..220u64 {
+                let off = (y * 640 + x) * 4
+                let blue = px[off]
+                let red = px[off + 2]
+                if blue >= 8u8 && blue > red && red < 70u8 { panel_px += 1 }
+            }
+        }
+        assert panel_px * 100 > total_px * 30
+
+        // Light theme: the same panel region becomes bright.
+        st.theme = ui.tokens.Theme.Light
+        step_frame(mut st, 0.016, 640.0, 360.0, mut gsh)
+        scene.invalidate()
+        let kind3 = scene.step(st, mut gsh, text)
+        let _ = gsh.present_offscreen(mut scene, kind3, scene.wants_frame())
+        let got3 = {
+            let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, 640 * 360 * 4)
+            gsh.read_pixels(mut dst)
+        }
+        assert got3 == 640 * 360 * 4
+        let bright_px: u64 = 0
+        for y in 20u64..320u64 {
+            for x in 20u64..220u64 {
+                let off = (y * 640 + x) * 4
+                if px[off] > 200u8 && px[off + 1] > 200u8 && px[off + 2] > 200u8 { bright_px += 1 }
+            }
+        }
+        assert bright_px * 100 > total_px * 30
+    }
+}
+
+test "gpu particles render through the metal post pass" {
+    provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if ui.host_capabilities().is_empty() { return }
+        let gsh = ui.Window.open(640.0, 360.0, "hopalong-gpu", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        defer gsh.close()
+        assert gsh.is_open()
+        let scene = ui.Scene.open<Msg>(64, 640.0, 360.0)
+        let st = AppState.new()
+        st.gpu = true
+        let text = ui.OutlineText { advance: 8.0 }
+        let _ = gpu_upload_sprite(st.raster.sprite)
+        let _ = GpuParticles.attach(gsh.host_handle(), 1i32)
+        defer { let _ = GpuParticles.attach(gsh.host_handle(), 0i32) }
+        // First present captures the host Metal device; the second frame draws particles.
+        step_frame(mut st, 0.016, 640.0, 360.0, mut gsh)
+        scene.invalidate()
+        let k1 = scene.step(st, mut gsh, text)
+        let _ = gsh.present_offscreen(mut scene, k1, scene.wants_frame())
+        step_frame(mut st, 0.016, 640.0, 360.0, mut gsh)
+        let k2 = scene.step(st, mut gsh, text)
+        let _ = gsh.present_offscreen(mut scene, k2, scene.wants_frame())
+        let px: buf<u8> = std.buf.filled<u8>(640 * 360 * 4, 0u8)
+        let got = {
+            let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, 640 * 360 * 4)
+            gsh.read_pixels(mut dst)
+        }
+        assert got == 640 * 360 * 4
+        let lit: u64 = 0
+        for i in 0..(640u64 * 360u64) {
+            let off = i * 4
+            if px[off] > 24u8 || px[off + 1] > 24u8 || px[off + 2] > 24u8 { lit += 1 }
+        }
+        assert lit > 2000
+    }
+}

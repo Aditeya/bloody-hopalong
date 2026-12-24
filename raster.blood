@@ -1,0 +1,227 @@
+/// Software particle rasterizer: additive galaxy-shaped splats into an RGBA8 frame that the
+/// UI draws as one image, a CPU-side twin of `particle.wgsl`.
+///
+/// Two parallel phases per frame:
+/// 1. Workers project particle sets into flat splat records (one chunk per set).
+/// 2. Workers clear and splat horizontal frame bands from those records.
+namespace bloody_hopalong
+
+priv const BAND_COUNT: u64 = 20
+
+/// One projected particle: center pixel and quantized RGB contribution (0..=8160).
+@derive(Copy)
+pub struct Splat {
+    x: i32 = 0
+    y: i32 = 0
+    r: u32 = 0
+    g: u32 = 0
+    b: u32 = 0
+}
+
+pub struct Rasterizer {
+    pub w: u64
+    pub h: u64
+    /// Opaque sRGB RGBA8 output, four bytes per pixel.
+    pub pixels: Vec<u8>
+    /// Particle sprite decoded from the embedded `galaxy.png`.
+    pub sprite: Sprite
+    /// Per-set splat records: each set owns `max_points + 1` slots; slot 0 holds the count in `x`.
+    splats: Vec<Splat> = []
+    /// Fog lookup over distance `i * 2` units (`exp(-density * dist)`).
+    fog: [f32; 2048] = [0.0; 2048]
+    fog_density: f32 = -1.0
+}
+
+pub fn Rasterizer.new() -> Rasterizer {
+    Rasterizer { w: 0, h: 0, pixels: [], sprite: Sprite.from_png(GALAXY_PNG) }
+}
+
+pub fn Rasterizer.ensure(mut r: Rasterizer, w: u64, h: u64) {
+    if r.w == w && r.h == h { return }
+    r.w = w
+    r.h = h
+    r.pixels = Vec.with_capacity<u8>(w * h * 4)
+    for _ in 0..(w * h * 4) { r.pixels.push(0) }
+}
+
+/// Projects and splats every particle into the `buf_w` x `buf_h` RGBA8 pixel buffer.
+pub fn Rasterizer.render(mut r: Rasterizer, sim: HopalongSim, uniforms: Uniforms, buf_w: u64, buf_h: u64) needs { std.tasks.Tasks } {
+    let rw = std.num.max<u64>(buf_w, 64)
+    let rh = std.num.max<u64>(buf_h, 36)
+    r.ensure(rw, rh)
+    let total = rw * rh
+    let density = uniforms.fog_density
+    if density != r.fog_density {
+        r.fog_density = density
+        for i in 0..2048 {
+            r.fog[i] = std.f32.exp(-density * (i.to_f32() * 2.0))
+        }
+    }
+    let fog_lut: [f32; 2048] = r.fog
+
+    let m = uniforms.view_proj
+    let m00 = m.x_axis.x
+    let m10 = m.y_axis.x
+    let m20 = m.z_axis.x
+    let m30 = m.w_axis.x
+    let m01 = m.x_axis.y
+    let m11 = m.y_axis.y
+    let m21 = m.z_axis.y
+    let m31 = m.w_axis.y
+    let m03 = m.x_axis.w
+    let m13 = m.y_axis.w
+    let m23 = m.z_axis.w
+    let m33 = m.w_axis.w
+    let cam_x = uniforms.camera_pos.x
+    let cam_y = uniforms.camera_pos.y
+    let cam_z = uniforms.camera_pos.z
+    let max_points = uniforms.points_per_subplot.to_u64()
+    let num_sets = sim.particle_sets.len()
+    let slot_len = max_points + 1
+
+    let need = num_sets * slot_len
+    if r.splats.len() < need {
+        r.splats = Vec.with_capacity<Splat>(need)
+        for _ in 0..need { r.splats.push(Splat {}) }
+    }
+
+    let rw_i = rw.to_i64()
+    let rh_i = rh.to_i64()
+    let rw_f = rw.to_f32()
+    let rh_f = rh.to_f32()
+    // ── Phase 1: project every particle set into its own splat slots ──
+    let slots: [Splat] = r.splats.slice_mut(0, need)
+    std.tasks.par_for_chunks_mut(mut slots, slot_len, |si, mut chunk| {
+        let (sin_r, cos_r) = std.f32.sin_cos(sim.particle_sets[si].z_rotation)
+        let z = sim.particle_sets[si].z_position
+        let c = sim.particle_sets[si].cached_color
+        let peak_r = peak_byte(c[0])
+        let peak_g = peak_byte(c[1])
+        let peak_b = peak_byte(c[2])
+        let sin_term_x = -m00 * sin_r + m10 * cos_r
+        let cos_term_x = m00 * cos_r + m10 * sin_r
+        let sin_term_y = -m01 * sin_r + m11 * cos_r
+        let cos_term_y = m01 * cos_r + m11 * sin_r
+        let sin_term_w = -m03 * sin_r + m13 * cos_r
+        let cos_term_w = m03 * cos_r + m13 * sin_r
+        let kx = m20 * z + m30
+        let ky = m21 * z + m31
+        let kclip = m23 * z + m33
+        let dz = z - cam_z
+        let points = sim.particle_sets[si].points
+        let n = std.num.min<u64>(points.len(), max_points)
+        let count: u64 = 0
+        for pi in 0..n {
+            let pt = points[pi]
+            let px = pt[0]
+            let py = pt[1]
+            let clip_w = cos_term_w * px + sin_term_w * py + kclip
+            if clip_w <= 0.0001 { continue }
+            let clip_x = cos_term_x * px + sin_term_x * py + kx
+            let clip_y = cos_term_y * px + sin_term_y * py + ky
+            let inv_w = 1.0 / clip_w
+            let ndc_x = clip_x * inv_w
+            let ndc_y = clip_y * inv_w
+            if ndc_x < -1.02 || ndc_x > 1.02 || ndc_y < -1.02 || ndc_y > 1.02 { continue }
+            let cx = std.f32.round((ndc_x * 0.5 + 0.5) * rw_f).to_i64()
+            let cy = std.f32.round((0.5 - ndc_y * 0.5) * rh_f).to_i64()
+            if cx < 1 || cx >= rw_i - 1 || cy < 1 || cy >= rh_i - 1 { continue }
+            let rx = px * cos_r - py * sin_r
+            let ry = px * sin_r + py * cos_r
+            let ex = rx - cam_x
+            let ey = ry - cam_y
+            let dist = std.f32.sqrt(ex * ex + ey * ey + dz * dz)
+            let fi = std.num.min<u64>((dist * 0.5).to_u64(), 2047)
+            let intensity = ui.clamp01(fog_lut[fi] * 1.5)
+            if intensity <= 0.002 { continue }
+            chunk[count + 1] = Splat {
+                x: cx.to_i32()
+                y: cy.to_i32()
+                r: (peak_r.to_f32() * intensity * 32.0).to_u32()
+                g: (peak_g.to_f32() * intensity * 32.0).to_u32()
+                b: (peak_b.to_f32() * intensity * 32.0).to_u32()
+            }
+            count += 1
+        }
+        chunk[0] = Splat { x: count.to_i32() }
+    })
+
+    // 3x3 splat weights sampled from the galaxy sprite at the billboard footprint.
+    let kernel = r.sprite.kernel9(rw_f, rh_f)
+    let kw: [u32; 9] = [
+        quant_weight(kernel[0]), quant_weight(kernel[1]), quant_weight(kernel[2]),
+        quant_weight(kernel[3]), quant_weight(kernel[4]), quant_weight(kernel[5]),
+        quant_weight(kernel[6]), quant_weight(kernel[7]), quant_weight(kernel[8]),
+    ]
+    let rows_per_band = (rh + BAND_COUNT - 1) / BAND_COUNT
+    let row_bytes = rw * 4
+    let chunk_len = rows_per_band * row_bytes
+    let clear16 = std.simd.u8x16.from_array([
+        0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8,
+        0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8,
+    ])
+
+    // ── Phase 2: clear and splat horizontal bands in parallel ──
+    let slots_r: [Splat] = r.splats.view_of()
+    let pix: [u8] = r.pixels.slice_mut(0, total * 4)
+    std.tasks.par_for_chunks_mut(mut pix, chunk_len, |bi, mut chunk| {
+        let r0 = (bi * rows_per_band).to_i64()
+        let rows = chunk.len() / row_bytes
+        let r1 = r0 + rows.to_i64()
+        let quads = chunk.len() / 16
+        for q in 0..quads {
+            std.simd.u8x16.store(clear16, mut chunk, q * 16)
+        }
+        for t in (quads * 16)..chunk.len() {
+            chunk[t] = if t % 4 == 3 { 255u8 } else { 0u8 }
+        }
+        for si in 0..num_sets {
+            let base = si * slot_len
+            let count = slots_r[base].x.to_u64()
+            for j in 0..count {
+                let sp = slots_r[base + 1 + j]
+                let cy = sp.y.to_i64()
+                if cy < r0 - 1i64 || cy >= r1 + 1i64 { continue }
+                let xu = sp.x.to_u64()
+                let yl = cy - 1i64
+                let yh = cy + 1i64
+                let lo = if yl < r0 { r0 } else { yl }
+                let hi = if yh >= r1 { r1 - 1i64 } else { yh }
+                for yy in lo..=hi {
+                    let row_off = (yy - r0).to_u64() * row_bytes
+                    let dy = yy - cy
+                    let ki = ((dy + 1i64) * 3i64).to_u64()
+                    splat_row(mut chunk, row_off, xu, sp.r, sp.g, sp.b, kw[ki], kw[ki + 1], kw[ki + 2])
+                }
+            }
+        }
+    })
+}
+
+/// Quantizes a kernel weight to 0..=32 (5 fractional bits).
+priv fn quant_weight(w: f32) -> u32 {
+    std.f32.round(std.f32.clamp(w, 0.0, 1.0) * 32.0).to_u32()
+}
+
+/// Single-particle peak byte: sRGB encode of `lin / (1 + lin)` for an 8-bit sRGB channel.
+priv fn peak_byte(c: u8) -> u8 {
+    let lin = ui.srgb_u8_to_linear(c)
+    ui.linear_to_srgb_u8(lin / (1.0 + lin))
+}
+
+@inline(always)
+priv fn splat_row(mut pix: [u8], row: u64, x: u64, qr: u32, qg: u32, qb: u32, w0: u32, w1: u32, w2: u32) {
+    badd(mut pix, row + (x - 1) * 4, (qr * w0) >> 10, (qg * w0) >> 10, (qb * w0) >> 10)
+    badd(mut pix, row + x * 4, (qr * w1) >> 10, (qg * w1) >> 10, (qb * w1) >> 10)
+    badd(mut pix, row + (x + 1) * 4, (qr * w2) >> 10, (qg * w2) >> 10, (qb * w2) >> 10)
+}
+
+@inline(always)
+priv fn badd(mut pix: [u8], off: u64, ar: u32, ag: u32, ab: u32) {
+    let vr = pix[off].to_u32() + ar
+    let vg = pix[off + 1].to_u32() + ag
+    let vb = pix[off + 2].to_u32() + ab
+    pix[off] = if vr > 255 { 255u8 } else { vr.to_u8() }
+    pix[off + 1] = if vg > 255 { 255u8 } else { vg.to_u8() }
+    pix[off + 2] = if vb > 255 { 255u8 } else { vb.to_u8() }
+}

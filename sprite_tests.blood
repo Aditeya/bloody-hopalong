@@ -1,0 +1,62 @@
+namespace bloody_hopalong
+
+test "embedded galaxy.png decodes to a 128x128 luminance sprite" {
+    let s = Sprite.from_png(GALAXY_PNG)
+    assert s.w == 128 && s.h == 128
+    assert s.lum.len() == 128 * 128
+    // The sprite has a white core and a black border.
+    assert s.lum_at(64, 64) == 1.0
+    assert s.lum_at(0, 0) == 0.0
+    assert s.lum_at(127, 127) == 0.0
+    // Most texels are dark halo or empty background.
+    let bright: u64 = 0
+    for v in s.lum {
+        if v > 200u8 { bright += 1 }
+    }
+    assert bright > 100 && bright < 2000
+}
+
+test "garbage PNG bytes fall back to the procedural glow" {
+    let bad: [u8; 4] = [1u8, 2u8, 3u8, 4u8]
+    let s = Sprite.from_png(bad)
+    assert s.w == 64 && s.h == 64
+    assert s.lum_at(32, 32) > 0.9
+    assert s.lum_at(0, 0) == 0.0
+}
+
+test "sprite sampling returns zero outside the texture" {
+    let s = Sprite.glow()
+    assert s.sample(32.0, 32.0) > 0.9
+    assert s.sample(-1.0, 10.0) == 0.0
+    assert s.sample(10.0, -1.0) == 0.0
+    assert s.sample(64.0, 10.0) == 0.0
+    assert s.sample(10.0, 64.0) == 0.0
+}
+
+test "kernel9 samples the galaxy footprint" {
+    let s = Sprite.from_png(GALAXY_PNG)
+    let k = s.kernel9(1280.0, 720.0)
+    assert k[4] > 0.9 && k[4] <= 1.0
+    assert k[1] > 0.0 && k[1] < k[4]
+    assert k[3] > 0.0 && k[3] < k[4]
+    assert k[0] < k[1]
+    assert k[8] < k[4]
+    for w in k {
+        assert w >= 0.0 && w <= 1.0
+    }
+    // Integrated cells follow the galaxy sprite; left and right sides are close.
+    assert std.f32.abs(k[0] - k[2]) < 0.1
+    assert std.f32.abs(k[3] - k[5]) < 0.1
+    // A larger buffer scales the quad footprint; a tap then samples nearer the core.
+    let big = s.kernel9(2560.0, 1440.0)
+    assert big[1] > k[1]
+    assert big[3] > k[3]
+    let tiny = s.kernel9(640.0, 360.0)
+    assert tiny[1] < k[1]
+}
+
+test "rasterizer owns the decoded galaxy sprite" {
+    let r = Rasterizer.new()
+    assert r.sprite.w == 128 && r.sprite.h == 128
+    assert r.sprite.lum_at(64, 64) == 1.0
+}

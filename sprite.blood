@@ -1,0 +1,93 @@
+/// The `galaxy.png` particle sprite: luminance texture, sampling, and the 3x3 splat kernel.
+namespace bloody_hopalong
+
+pub struct Sprite {
+    pub w: u64
+    pub h: u64
+    /// Luminance `max(r, g, b)` for each texel, 0..255, row-major.
+    pub lum: Vec<u8>
+}
+
+/// Decodes a PNG sprite and keeps each texel's luminance. A decode error falls back to a
+/// procedural radial glow so the renderer still runs.
+pub fn Sprite.from_png(bytes: [u8]) -> Sprite {
+    let img = image.decode(bytes, image.Caps.default()) catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return Sprite.glow()
+    }
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    let lum = Vec.with_capacity<u8>(w * h)
+    for i in 0..(w * h) {
+        let off = i * 4
+        let r = img.pixels[off]
+        let g = img.pixels[off + 1]
+        let b = img.pixels[off + 2]
+        lum.push(std.num.max<u8>(r, std.num.max<u8>(g, b)))
+    }
+    Sprite { w, h, lum }
+}
+
+/// Procedural 64x64 radial glow, used only when the embedded PNG does not decode.
+pub fn Sprite.glow() -> Sprite {
+    let w: u64 = 64
+    let h: u64 = 64
+    let lum = Vec.with_capacity<u8>(w * h)
+    let center: f32 = 31.5
+    let radius: f32 = 28.0
+    for y in 0..h {
+        for x in 0..w {
+            let dx = x.to_f32() - center
+            let dy = y.to_f32() - center
+            let d = std.f32.sqrt(dx * dx + dy * dy)
+            let t = ui.clamp01(1.0 - d / radius)
+            lum.push(std.f32.round(t * t * 255.0).to_u8())
+        }
+    }
+    Sprite { w, h, lum }
+}
+
+/// Luminance at integer texel `(ix, iy)`, or `0.0` outside the sprite.
+pub fn Sprite.lum_at(s: Sprite, ix: u64, iy: u64) -> f32 {
+    if ix >= s.w || iy >= s.h { return 0.0 }
+    s.lum[iy * s.w + ix].to_f32() / 255.0
+}
+
+/// Nearest-texel luminance at pixel coordinates `(x, y)`; `0.0` outside the sprite.
+pub fn Sprite.sample(s: Sprite, x: f32, y: f32) -> f32 {
+    if !(x >= 0.0) || !(y >= 0.0) || x >= s.w.to_f32() || y >= s.h.to_f32() { return 0.0 }
+    s.lum_at(x.to_u64(), y.to_u64())
+}
+
+/// 3x3 splat weights sampled from the sprite at the quad footprint the original shader uses
+/// (a billboard 1% of the frame in each axis, in buffer pixels). Each weight is `lum * lum`,
+/// the shader's `tex.rgb * tex.a` product for the grayscale galaxy sprite.
+pub fn Sprite.kernel9(s: Sprite, buf_w: f32, buf_h: f32) -> [f32; 9] {
+    let k: [f32; 9] = [0.0; 9]
+    if s.w == 0 || s.h == 0 { return k }
+    let fw = std.f32.max(0.01 * buf_w, 0.01)
+    let fh = std.f32.max(0.01 * buf_h, 0.01)
+    let wf = s.w.to_f32()
+    let hf = s.h.to_f32()
+    let hw = wf * 0.5
+    let hh = hf * 0.5
+    let cell_w = wf / fw
+    let cell_h = hf / fh
+    for dy in -1i64..=1i64 {
+        for dx in -1i64..=1i64 {
+            // Average `lum * lum` over the sprite area covered by this buffer pixel cell.
+            let acc: f32 = 0.0
+            for oy in 0..4 {
+                for ox in 0..4 {
+                    let fx = (ox.to_f32() + 0.5) / 4.0 - 0.5
+                    let fy = (oy.to_f32() + 0.5) / 4.0 - 0.5
+                    let sx = hw + (dx.to_f32() + fx) * cell_w
+                    let sy = hh + (dy.to_f32() + fy) * cell_h
+                    let lum = s.sample(sx, sy)
+                    acc += lum * lum
+                }
+            }
+            k[((dy + 1i64) * 3i64 + (dx + 1i64)).to_u64()] = acc / 16.0
+        }
+    }
+    k
+}
