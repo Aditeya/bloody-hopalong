@@ -94,7 +94,7 @@ static const char *kShader =
     "    if (u.fps.x > 0.0 && pt.x > u.fps.x && pt.y > 9.5 && pt.y < 36.5) discard_fragment();\n"
     "    float4 tex_color = sprite.sample(samp, in.uv);\n"
     "    if (tex_color.a < 0.2) discard_fragment();\n"
-    "    return tex_color * in.color * in.fog * 1.5;\n"
+    "    return float4(tex_color.rgb * tex_color.a * in.color.rgb * in.fog * 1.5, 1.0);\n"
     "}\n"
     "";
 
@@ -160,7 +160,7 @@ static void hopalong_post_pass(void *ctx, void *mtl_device, void *mtl_cmd_buf,
         MTLRenderPipelineColorAttachmentDescriptor *ca = pd.colorAttachments[0];
         ca.pixelFormat = target.pixelFormat;
         ca.blendingEnabled = YES;
-        ca.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+        ca.sourceRGBBlendFactor = MTLBlendFactorOne;
         ca.destinationRGBBlendFactor = MTLBlendFactorOne;
         ca.rgbBlendOperation = MTLBlendOperationAdd;
         ca.sourceAlphaBlendFactor = MTLBlendFactorOne;
