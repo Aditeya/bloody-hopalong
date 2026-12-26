@@ -72,6 +72,11 @@ pub struct AppState {
     pub gpu_ready: bool
     /// Set when the GPU/CPU display choice changes and the scene needs a rebuild.
     pub gpu_dirty: bool
+    /// Pending slider values; applied after a short idle so a drag rebuilds once.
+    pub pending_points: u64
+    pub pending_subsets: u64
+    pub pending_levels: u64
+    pub pending_frames: u64
 }
 
 pub fn AppState.new() -> AppState needs { std.sys.Clock } {
@@ -95,6 +100,10 @@ pub fn AppState.new() -> AppState needs { std.sys.Clock } {
         gpu_cfg_pps: 0
         gpu_ready: false
         gpu_dirty: false
+        pending_points: 0
+        pending_subsets: 0
+        pending_levels: 0
+        pending_frames: 0
     }
 }
 
@@ -106,6 +115,7 @@ pub fn step_frame(mut s: AppState, dt: f32, vp_w: f32, vp_h: f32, mut sh: ui.Win
     }
     if dt > 0.0 { s.fps_window.push(dt) }
     s.sim.update(dt)
+    tick_pending(mut s)
     if s.gpu {
         // GPU particles: the Metal post pass draws them; the CPU rasterizer stays idle.
         let rc = gpu_send_frame(mut s)
@@ -126,6 +136,25 @@ pub fn step_frame(mut s: AppState, dt: f32, vp_w: f32, vp_h: f32, mut sh: ui.Win
     }
     s.raster.render(s.sim, uniforms, bw, bh)
     s.image = sh.replace_image(s.image, s.raster.pixels.view_of(), s.raster.w, s.raster.h)
+}
+
+/// Counts down the slider debounce and applies pending count changes when it reaches zero.
+pub fn tick_pending(mut s: AppState) {
+    if s.pending_frames == 0 { return }
+    s.pending_frames -= 1
+    if s.pending_frames > 0 { return }
+    if s.pending_levels > 0 {
+        let n = s.pending_levels
+        s.pending_levels = 0
+        s.sim.update_level_count(n)
+    }
+    if s.pending_points > 0 || s.pending_subsets > 0 {
+        let pts = if s.pending_points > 0 { s.pending_points } else { s.sim.settings.points_per_subset }
+        let subs = if s.pending_subsets > 0 { s.pending_subsets } else { s.sim.settings.subset_count }
+        s.pending_points = 0
+        s.pending_subsets = 0
+        s.sim.resize_orbit(subs, pts)
+    }
 }
 
 /// Applies a `gpu_send_frame` status: 1 = GPU drew this frame, 2 = device not ready yet
@@ -193,27 +222,18 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.SetFov { value } => s.sim.settings.camera_fov = std.f32.clamp(value, FOV_MIN, FOV_MAX)
         Msg.SetPointsK { value } => {
             let raw = std.f32.round(value * 1000.0).to_u64()
-            let n = std.num.min<u64>(std.num.max<u64>(raw, POINTS_MIN), POINTS_MAX)
-            if n != s.sim.settings.points_per_subset {
-                s.sim.settings.points_per_subset = n
-                s.sim.full_rebuild()
-            }
+            s.pending_points = std.num.min<u64>(std.num.max<u64>(raw, POINTS_MIN), POINTS_MAX)
+            s.pending_frames = 8
         }
         Msg.SetSubsets { value } => {
             let raw = std.f32.round(value).to_u64()
-            let n = std.num.min<u64>(std.num.max<u64>(raw, SUBSETS_MIN), SUBSETS_MAX)
-            if n != s.sim.settings.subset_count {
-                s.sim.settings.subset_count = n
-                s.sim.full_rebuild()
-            }
+            s.pending_subsets = std.num.min<u64>(std.num.max<u64>(raw, SUBSETS_MIN), SUBSETS_MAX)
+            s.pending_frames = 8
         }
         Msg.SetLevels { value } => {
             let raw = std.f32.round(value).to_u64()
-            let n = std.num.min<u64>(std.num.max<u64>(raw, LEVELS_MIN), LEVELS_MAX)
-            if n != s.sim.settings.level_count {
-                s.sim.settings.level_count = n
-                s.sim.full_rebuild()
-            }
+            s.pending_levels = std.num.min<u64>(std.num.max<u64>(raw, LEVELS_MIN), LEVELS_MAX)
+            s.pending_frames = 8
         }
     }
 }
@@ -270,7 +290,10 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
     let sim_settings = s.sim.settings
     let camera_x = s.sim.camera_x
     let camera_y = s.sim.camera_y
-    let total = s.sim.total_particles()
+    let shown_points = if s.pending_points > 0 { s.pending_points } else { sim_settings.points_per_subset }
+    let shown_subsets = if s.pending_subsets > 0 { s.pending_subsets } else { sim_settings.subset_count }
+    let shown_levels = if s.pending_levels > 0 { s.pending_levels } else { sim_settings.level_count }
+    let total = shown_points * shown_subsets * shown_levels
     let image = s.image
     let gpu = s.gpu
     let gpu_ready = s.gpu_ready
@@ -382,13 +405,13 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
 
                         // ── Particles ──
                         v.text("sec_particles", "Particles", section_style)
-                        slider_row(mut v, "pts_lbl", "points", "Points per Subset (thousands)", sim_settings.points_per_subset.to_f32() / 1000.0,
+                        slider_row(mut v, "pts_lbl", "points", "Points per Subset (thousands)", shown_points.to_f32() / 1000.0,
                             ui.kit.SliderSpec { min: POINTS_MIN.to_f32() / 1000.0, max: POINTS_MAX.to_f32() / 1000.0, step: 1.0, width: slider_w }, theme, label_style,
                             |value| Msg.SetPointsK { value })
-                        slider_row(mut v, "subsets_lbl", "subsets", "Subset Count", sim_settings.subset_count.to_f32(),
+                        slider_row(mut v, "subsets_lbl", "subsets", "Subset Count", shown_subsets.to_f32(),
                             ui.kit.SliderSpec { min: SUBSETS_MIN.to_f32(), max: SUBSETS_MAX.to_f32(), step: 1.0, width: slider_w }, theme, label_style,
                             |value| Msg.SetSubsets { value })
-                        slider_row(mut v, "levels_lbl", "levels", "Level Count", sim_settings.level_count.to_f32(),
+                        slider_row(mut v, "levels_lbl", "levels", "Level Count", shown_levels.to_f32(),
                             ui.kit.SliderSpec { min: LEVELS_MIN.to_f32(), max: LEVELS_MAX.to_f32(), step: 1.0, width: slider_w }, theme, label_style,
                             |value| Msg.SetLevels { value })
                         v.text("total", "Total: ${format_number(total)}", muted_style)

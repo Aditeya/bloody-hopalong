@@ -262,6 +262,32 @@ pub fn HopalongSim.center_camera(mut sim: HopalongSim) {
     sim.settings.mouse_locked = !sim.settings.mouse_locked
 }
 
+/// Changes the depth level count and reuses the current orbit data and hues.
+pub fn HopalongSim.update_level_count(mut sim: HopalongSim, n: u64) {
+    let n = std.num.min<u64>(std.num.max<u64>(n, LEVELS_MIN), LEVELS_MAX)
+    if n == sim.settings.level_count { return }
+    sim.settings.level_count = n
+    sim.init_particle_sets()
+}
+
+/// Regenerates orbit data for new subset/point counts while keeping the orbit parameters.
+pub fn HopalongSim.resize_orbit(mut sim: HopalongSim, subset_count: u64, points_per_subset: u64) {
+    let subs = std.num.min<u64>(std.num.max<u64>(subset_count, SUBSETS_MIN), SUBSETS_MAX)
+    let pts = std.num.min<u64>(std.num.max<u64>(points_per_subset, POINTS_MIN), POINTS_MAX)
+    if subs == sim.settings.subset_count && pts == sim.settings.points_per_subset { return }
+    let old_subs = sim.settings.subset_count
+    sim.settings.subset_count = subs
+    sim.settings.points_per_subset = pts
+    let params = sim.orbit_params
+    sim.orbit_subsets = generate_orbit_with(mut sim.rng, params, subs, pts)
+    if subs != old_subs || sim.hue_values.len() != subs {
+        sim.hue_values = generate_hues_with(mut sim.rng, subs)
+    }
+    sim.orbit_version = sim.orbit_version.wrapping_add(1)
+    sim.init_particle_sets()
+    sim.regen_timer = 0.0
+}
+
 /// Resets all settings to defaults and triggers a full rebuild.
 pub fn HopalongSim.reset_defaults(mut sim: HopalongSim) {
     sim.settings = SimSettings {}

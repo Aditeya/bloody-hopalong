@@ -43,12 +43,16 @@ test "update handles shortcut and settings messages" {
         update(mut s, .CenterCamera, mut cmds)
         assert s.sim.camera_x == 0.0 && s.sim.camera_y == 0.0 && s.sim.settings.mouse_locked
         update(mut s, .SetPointsK { value: 2.0 }, mut cmds)
+        assert s.pending_points == 2000
+        for _ in 0..12 { tick_pending(mut s) }
         assert s.sim.settings.points_per_subset == 2000
         assert s.sim.particle_sets.len() == 49
         update(mut s, .SetSubsets { value: 3.0 }, mut cmds)
+        for _ in 0..12 { tick_pending(mut s) }
         assert s.sim.settings.subset_count == 3
         assert s.sim.orbit_subsets.len() == 3
         update(mut s, .SetLevels { value: 2.0 }, mut cmds)
+        for _ in 0..12 { tick_pending(mut s) }
         assert s.sim.settings.level_count == 2
         assert s.sim.particle_sets.len() == 6
         update(mut s, .ResetDefaults, mut cmds)
@@ -393,18 +397,67 @@ test "settings setters clamp out-of-range values" {
         update(mut s, .SetFov { value: -999.0 }, mut cmds)
         assert s.sim.settings.camera_fov == FOV_MIN
         update(mut s, .SetPointsK { value: 999.0 }, mut cmds)
+        for _ in 0..12 { tick_pending(mut s) }
         assert s.sim.settings.points_per_subset == POINTS_MAX
         update(mut s, .SetPointsK { value: 0.0 }, mut cmds)
+        for _ in 0..12 { tick_pending(mut s) }
         assert s.sim.settings.points_per_subset == POINTS_MIN
         update(mut s, .SetPointsK { value: -50.0 }, mut cmds)
+        for _ in 0..12 { tick_pending(mut s) }
         assert s.sim.settings.points_per_subset == POINTS_MIN
         update(mut s, .SetSubsets { value: 999.0 }, mut cmds)
+        for _ in 0..12 { tick_pending(mut s) }
         assert s.sim.settings.subset_count == SUBSETS_MAX
         update(mut s, .SetSubsets { value: 0.0 }, mut cmds)
+        for _ in 0..12 { tick_pending(mut s) }
         assert s.sim.settings.subset_count == SUBSETS_MIN
         update(mut s, .SetLevels { value: 999.0 }, mut cmds)
+        for _ in 0..12 { tick_pending(mut s) }
         assert s.sim.settings.level_count == LEVELS_MAX
         update(mut s, .SetLevels { value: -3.0 }, mut cmds)
+        for _ in 0..12 { tick_pending(mut s) }
         assert s.sim.settings.level_count == LEVELS_MIN
+    }
+}
+
+test "particle count changes keep orbit parameters and debounce rebuilds" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.new()
+        let cmds = ui.Cmds.new<Msg>()
+        let params = s.sim.orbit_params
+        let version = s.sim.orbit_version
+        update(mut s, .SetPointsK { value: 2.0 }, mut cmds)
+        update(mut s, .SetPointsK { value: 3.0 }, mut cmds)
+        // Not applied yet: the drag updates the pending value only.
+        assert s.sim.settings.points_per_subset == DEFAULT_POINTS_SUBSET
+        for _ in 0..12 { tick_pending(mut s) }
+        assert s.sim.settings.points_per_subset == 3000
+        assert s.sim.particle_sets.len() == 49
+        for ps in s.sim.particle_sets { assert ps.points.len() == 3000 }
+        // Same orbit parameters, regenerated orbit data.
+        assert s.sim.orbit_params.a == params.a
+        assert s.sim.orbit_params.b == params.b
+        assert s.sim.orbit_params.c == params.c
+        assert s.sim.orbit_params.d == params.d
+        assert s.sim.orbit_params.e == params.e
+        assert s.sim.orbit_version == version + 1
+    }
+}
+
+test "level count change reuses orbit data and keeps parameters" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.new()
+        let cmds = ui.Cmds.new<Msg>()
+        let params = s.sim.orbit_params
+        let version = s.sim.orbit_version
+        let first_point = s.sim.particle_sets[0].points[0]
+        update(mut s, .SetLevels { value: 2.0 }, mut cmds)
+        for _ in 0..12 { tick_pending(mut s) }
+        assert s.sim.settings.level_count == 2
+        assert s.sim.particle_sets.len() == 14
+        assert s.sim.orbit_params.a == params.a && s.sim.orbit_params.e == params.e
+        assert s.sim.orbit_version == version
+        let p = s.sim.particle_sets[0].points[0]
+        assert p[0] == first_point[0] && p[1] == first_point[1]
     }
 }
