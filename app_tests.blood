@@ -293,3 +293,66 @@ test "gpu shader applies fog once per particle" {
         assert ratio > 1.9 && ratio < 2.4
     }
 }
+
+test "gpu point update after present is visible in the next frame" {
+    provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if ui.host_capabilities().is_empty() { return }
+        let gsh = ui.Window.open(1280.0, 720.0, "hopalong-gpu-update", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        defer gsh.close()
+        assert gsh.is_open()
+        let scene = ui.Scene.open<Msg>(64, 1280.0, 720.0)
+        let st = AppState.new()
+        st.gpu = true
+        st.show_settings = false
+        st.show_fps = false
+        st.sim.settings.points_per_subset = 1
+        st.sim.settings.subset_count = 1
+        st.sim.settings.level_count = 1
+        st.sim.settings.speed = 0.0
+        st.sim.settings.rotation_speed = 0.0
+        st.sim.full_rebuild()
+        st.sim.particle_sets[0].points = [[0.0, 0.0]]
+        st.sim.particle_sets[0].z_rotation = 0.0
+        st.sim.particle_sets[0].cached_color = [255u8, 0u8, 0u8, 255u8]
+        st.sim.camera_z = 1500.0
+        let text = ui.OutlineText { advance: 8.0 }
+        let _ = gpu_upload_sprite(st.raster.sprite)
+        let _ = GpuParticles.attach(gsh.host_handle(), 1i32)
+        defer { let _ = GpuParticles.attach(gsh.host_handle(), 0i32) }
+        let px: buf<u8> = std.buf.filled<u8>(1280 * 720 * 4, 0u8)
+        step_frame(mut st, 0.016, 1280.0, 720.0, mut gsh)
+        scene.invalidate()
+        let k1 = scene.step(st, mut gsh, text)
+        let _ = gsh.present_offscreen(mut scene, k1, scene.wants_frame())
+        step_frame(mut st, 0.016, 1280.0, 720.0, mut gsh)
+        scene.invalidate()
+        let k2 = scene.step(st, mut gsh, text)
+        let _ = gsh.present_offscreen(mut scene, k2, scene.wants_frame())
+        let _ = {
+            let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, 1280 * 720 * 4)
+            gsh.read_pixels(mut dst)
+        }
+        let center_off = (360u64 * 1280u64 + 640u64) * 4
+        assert px[center_off + 2] > 20u8
+        // Move the single point to the right and bump its baked version (as a wrap does).
+        st.sim.particle_sets[0].points = [[400.0, 0.0]]
+        let ver = st.sim.particle_sets[0].baked_version
+        st.sim.particle_sets[0].baked_version = ver + 1
+        step_frame(mut st, 0.016, 1280.0, 720.0, mut gsh)
+        scene.invalidate()
+        let k3 = scene.step(st, mut gsh, text)
+        let _ = gsh.present_offscreen(mut scene, k3, scene.wants_frame())
+        let _ = {
+            let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, 1280 * 720 * 4)
+            gsh.read_pixels(mut dst)
+        }
+        let center_after = px[center_off + 2]
+        assert center_after < 20u8
+        let right_lit: u64 = 0
+        for x in 950u64..1000u64 {
+            let off = (360u64 * 1280u64 + x) * 4
+            if px[off + 2] > 20u8 { right_lit += 1 }
+        }
+        assert right_lit > 0
+    }
+}

@@ -107,6 +107,7 @@ typedef struct {
     id<MTLRenderPipelineState> pipeline;
     id<MTLBuffer> orbit;      // persistent float2 buffer, cfg_sets * cfg_pps points
     id<MTLBuffer> meta;       // per-frame metadata copy
+    dispatch_group_t orbit_group; // completion group of frames that read `orbit`
     uint32_t cfg_sets;
     uint32_t cfg_pps;
     uint32_t total_particles;
@@ -187,6 +188,15 @@ static void hopalong_post_pass(void *ctx, void *mtl_device, void *mtl_cmd_buf,
         [enc setFragmentSamplerState:g.sampler atIndex:0];
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:g.total_particles];
         [enc endEncoding];
+        if (!g.orbit_group) { g.orbit_group = dispatch_group_create(); }
+        if (g.orbit_group) {
+            dispatch_group_t grp = g.orbit_group;
+            dispatch_group_enter(grp);
+            [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull done) {
+                (void)done;
+                dispatch_group_leave(grp);
+            }];
+        }
     }
     pthread_mutex_unlock(&g.mu);
 }
@@ -244,6 +254,8 @@ int32_t hopalong_gpu_set_points(uint64_t set_index, const float *points, uint64_
         pthread_mutex_unlock(&g.mu);
         return 0;
     }
+    // Wait for frames that still read this buffer before the copy (set updates are rare).
+    if (g.orbit_group) { dispatch_group_wait(g.orbit_group, DISPATCH_TIME_FOREVER); }
     uint8_t *dst = (uint8_t *)g.orbit.contents + set_index * (size_t)g.cfg_pps * 8u;
     memcpy(dst, points, (size_t)g.cfg_pps * 8u);
     pthread_mutex_unlock(&g.mu);
