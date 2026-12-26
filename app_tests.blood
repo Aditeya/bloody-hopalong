@@ -1314,6 +1314,12 @@ test "preset hues reproduce subset colors across different simulation seeds" {
         assert a.sim.hue_values.len() == 3 && a.sim.hue_values[1] == 0.333
         assert a.sim.hue_values[2] == 0.667
         assert a.sim.particle_sets.len() == 3
+        for sub in 0..3u64 {
+            for pi in 0..1000u64 {
+                assert a.sim.orbit_subsets[sub][pi][0] == b.sim.orbit_subsets[sub][pi][0]
+                assert a.sim.orbit_subsets[sub][pi][1] == b.sim.orbit_subsets[sub][pi][1]
+            }
+        }
         for si in 0..3u64 {
             let ca = a.sim.particle_sets[si].cached_color
             let cb = b.sim.particle_sets[si].cached_color

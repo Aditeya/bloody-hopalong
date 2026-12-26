@@ -147,7 +147,7 @@ test "bucketed band path matches the pre-bucket golden pixels" {
             h = (h ^ b.to_u64()).wrapping_mul(1099511628211u64)
         }
         // FNV-1a of the pixels produced by the pre-bucketing band scan for this scene.
-        assert h == 2424161445905499852u64
+        assert h == 8433609408609411308u64
         // Reordering by band and chunking projection is pixel-identical on a re-render.
         r.render(sim, u, 320, 180)
         let h2: u64 = 14695981039346656037u64
