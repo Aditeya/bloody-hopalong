@@ -264,7 +264,7 @@ test "gpu shader applies fog once per particle" {
         st.sim.settings.speed = 0.0
         st.sim.settings.rotation_speed = 0.0
         st.sim.full_rebuild()
-        st.sim.particle_sets[0].points = [[0.0, 0.0]]
+        st.sim.replace_set_points(0, [[0.0, 0.0]])
         st.sim.particle_sets[0].z_rotation = 0.0
         st.sim.particle_sets[0].cached_color = [255u8, 0u8, 0u8, 255u8]
         st.sim.camera_z = 1500.0
@@ -301,9 +301,12 @@ test "gpu shader applies fog once per particle" {
         let r2 = px[off + 2]
         let l1 = ui.srgb_u8_to_linear(r1).to_f64()
         let l2 = ui.srgb_u8_to_linear(r2).to_f64()
-        assert l1 > 0.001 && l2 > 0.001
+        assert l1 > 0.001 && l1 < 0.999 && l2 > 0.001 && l2 < 0.999
+        // Undo the shared tone curve c/(1+c) to recover accumulated linear light.
+        let c1 = l1 / (1.0 - l1)
+        let c2 = l2 / (1.0 - l2)
         // One fog factor: linear ratio exp(0.75) = 2.117. The double-alpha bug gives exp(1.5) = 4.48.
-        let ratio = l1 / l2
+        let ratio = c1 / c2
         assert ratio > 1.9 && ratio < 2.4
     }
 }
@@ -326,7 +329,7 @@ test "gpu point update after present is visible in the next frame" {
         st.sim.settings.speed = 0.0
         st.sim.settings.rotation_speed = 0.0
         st.sim.full_rebuild()
-        st.sim.particle_sets[0].points = [[0.0, 0.0]]
+        st.sim.replace_set_points(0, [[0.0, 0.0]])
         st.sim.particle_sets[0].z_rotation = 0.0
         st.sim.particle_sets[0].cached_color = [255u8, 0u8, 0u8, 255u8]
         st.sim.camera_z = 1500.0
@@ -350,7 +353,7 @@ test "gpu point update after present is visible in the next frame" {
         let center_off = (360u64 * 1280u64 + 640u64) * 4
         assert px[center_off + 2] > 20u8
         // Move the single point to the right and bump its baked version (as a wrap does).
-        st.sim.particle_sets[0].points = [[400.0, 0.0]]
+        st.sim.replace_set_points(0, [[400.0, 0.0]])
         let ver = st.sim.particle_sets[0].baked_version
         st.sim.particle_sets[0].baked_version = ver + 1
         step_frame(mut st, 0.016, 1280.0, 720.0, mut gsh)
@@ -444,7 +447,7 @@ test "particle count changes keep orbit parameters and debounce rebuilds" {
         for _ in 0..12 { tick_pending(mut s) }
         assert s.sim.settings.points_per_subset == 3000
         assert s.sim.particle_sets.len() == 49
-        for ps in s.sim.particle_sets { assert ps.points.len() == 3000 }
+        for si in 0..s.sim.particle_sets.len() { assert s.sim.baked_point_count(si) == 3000 }
         // Same orbit parameters, regenerated orbit data.
         assert s.sim.orbit_params.a == params.a
         assert s.sim.orbit_params.b == params.b
@@ -461,14 +464,14 @@ test "level count change reuses orbit data and keeps parameters" {
         let cmds = ui.Cmds.new<Msg>()
         let params = s.sim.orbit_params
         let version = s.sim.orbit_version
-        let first_point = s.sim.particle_sets[0].points[0]
+        let first_point = s.sim.baked_point(0, 0)
         update(mut s, .SetLevels { value: 2.0 }, mut cmds)
         for _ in 0..12 { tick_pending(mut s) }
         assert s.sim.settings.level_count == 2
         assert s.sim.particle_sets.len() == 14
         assert s.sim.orbit_params.a == params.a && s.sim.orbit_params.e == params.e
         assert s.sim.orbit_version == version
-        let p = s.sim.particle_sets[0].points[0]
+        let p = s.sim.baked_point(0, 0)
         assert p[0] == first_point[0] && p[1] == first_point[1]
     }
 }
@@ -838,5 +841,101 @@ test "SetRotation maps the slider value into the clamped rotation speed" {
         assert s.sim.settings.rotation_speed == ROTATION_MIN
         update(mut s, .SetRotation { value: -500.0 }, mut cmds)
         assert s.sim.settings.rotation_speed == ROTATION_MAX
+    }
+}
+
+test "gpu prewarm removes the first-frame pipeline compile stall" {
+    provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if !gpu_available() { return }
+        assert GpuParticles.prewarm() == 1
+        let gsh = ui.Window.open(640.0, 360.0, "hopalong-gpu-warm", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        defer gsh.close()
+        assert gsh.is_open()
+        let scene = ui.Scene.open<Msg>(64, 640.0, 360.0)
+        let st = AppState.with_seed(9)
+        st.gpu = true
+        let text = ui.OutlineText { advance: 8.0 }
+        let _ = gpu_upload_sprite(st.raster.sprite)
+        let _ = GpuParticles.attach(gsh.host_handle(), 1i32)
+        defer { let _ = GpuParticles.attach(gsh.host_handle(), 0i32) }
+        // Warm the host device and upload buffers.
+        for _ in 0..2 {
+            step_frame(mut st, 0.016, 640.0, 360.0, mut gsh)
+            scene.invalidate()
+            let k = scene.step(st, mut gsh, text)
+            let _ = gsh.present_offscreen(mut scene, k, scene.wants_frame())
+        }
+        let t = std.time.Timer.start()
+        step_frame(mut st, 0.016, 640.0, 360.0, mut gsh)
+        scene.invalidate()
+        let k = scene.step(st, mut gsh, text)
+        let _ = gsh.present_offscreen(mut scene, k, scene.wants_frame())
+        let elapsed = t.elapsed_ns()
+        // Without warmup the first pass compiles the shader (~400 ms). After prewarm it is a frame.
+        assert elapsed < 200_000_000u64
+    }
+}
+
+test "cpu and gpu match brightness and fog with fixed seed and camera" {
+    provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if !gpu_available() { return }
+        let gsh = ui.Window.open(1280.0, 720.0, "hopalong-gpu-match", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        defer gsh.close()
+        assert gsh.is_open()
+        let scene = ui.Scene.open<Msg>(64, 1280.0, 720.0)
+        let st = AppState.with_seed(31)
+        st.gpu = true
+        st.show_settings = false
+        st.show_fps = false
+        st.sim.settings.points_per_subset = 1
+        st.sim.settings.subset_count = 1
+        st.sim.settings.level_count = 1
+        st.sim.settings.speed = 0.0
+        st.sim.settings.rotation_speed = 0.0
+        st.sim.full_rebuild()
+        st.sim.replace_set_points(0, [[0.0, 0.0]])
+        st.sim.particle_sets[0].z_rotation = 0.0
+        st.sim.particle_sets[0].z_position = 0.0
+        st.sim.particle_sets[0].cached_color = [255u8, 80u8, 20u8, 255u8]
+        st.sim.camera_z = 1500.0
+        // CPU reference frame with the same seed, camera, and particle.
+        let cpu_rast = Rasterizer.new()
+        cpu_rast.render(st.sim, build_uniforms(st.sim, 1280.0 / 720.0), 1280, 720)
+        let cpu_off = (360u64 * 1280u64 + 640u64) * 4
+        let cpu_r = cpu_rast.pixels[cpu_off]
+        let cpu_g = cpu_rast.pixels[cpu_off + 1]
+        let cpu_b = cpu_rast.pixels[cpu_off + 2]
+        let text = ui.OutlineText { advance: 8.0 }
+        let _ = gpu_upload_sprite(st.raster.sprite)
+        let _ = GpuParticles.prewarm()
+        let _ = GpuParticles.attach(gsh.host_handle(), 1i32)
+        defer { let _ = GpuParticles.attach(gsh.host_handle(), 0i32) }
+        let px: buf<u8> = std.buf.filled<u8>(1280 * 720 * 4, 0u8)
+        step_frame(mut st, 0.016, 1280.0, 720.0, mut gsh)
+        scene.invalidate()
+        let k1 = scene.step(st, mut gsh, text)
+        let _ = gsh.present_offscreen(mut scene, k1, scene.wants_frame())
+        step_frame(mut st, 0.016, 1280.0, 720.0, mut gsh)
+        scene.invalidate()
+        let k2 = scene.step(st, mut gsh, text)
+        let _ = gsh.present_offscreen(mut scene, k2, scene.wants_frame())
+        let _ = {
+            let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, 1280 * 720 * 4)
+            gsh.read_pixels(mut dst)
+        }
+        let gpu_off = (360u64 * 1280u64 + 640u64) * 4
+        // read_pixels returns BGRA; convert to RGB.
+        let gpu_b = px[gpu_off]
+        let gpu_g = px[gpu_off + 1]
+        let gpu_r = px[gpu_off + 2]
+        let dr = if cpu_r > gpu_r { cpu_r - gpu_r } else { gpu_r - cpu_r }
+        let dg = if cpu_g > gpu_g { cpu_g - gpu_g } else { gpu_g - cpu_g }
+        let db = if cpu_b > gpu_b { cpu_b - gpu_b } else { gpu_b - cpu_b }
+        assert cpu_r > 100u8 && gpu_r > 100u8
+        // GPU samples the sprite bilinearly per fragment; CPU integrates kernel cells. Subpixel
+        // alignment shifts the center pixel by up to ~10%, so allow 32 sRGB levels.
+        assert dr <= 32u8 && dg <= 32u8 && db <= 32u8
+        assert cpu_r > cpu_g && cpu_g > cpu_b
+        assert gpu_r > gpu_g && gpu_g > gpu_b
     }
 }

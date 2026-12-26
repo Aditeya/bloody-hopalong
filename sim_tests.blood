@@ -213,13 +213,18 @@ test "wraparound rebakes orbit points and hue" {
     let sim = HopalongSim.with_seed(13)
     sim.settings.speed = 0.0
     sim.settings.rotation_speed = 0.0
+    let old_slot = sim.particle_sets[0].baked_slot
+    let old_points = sim.baked_orbits[old_slot].subsets[0][0]
     sim.regenerate_orbit()
     // Every set is flagged for lazy update and none has wrapped yet.
     for ps in sim.particle_sets {
         assert ps.needs_update
+        assert ps.baked_slot == old_slot
     }
     let first_hue = sim.particle_sets[0].hue
     let target_hue = sim.hue_values[0]
+    let new_slot = sim.latest_baked_slot
+    assert new_slot != old_slot
     // Push the first set past the camera with one wrap.
     sim.particle_sets[0].z_position = sim.camera_z + 1.0
     sim.update(0.016)
@@ -227,6 +232,13 @@ test "wraparound rebakes orbit points and hue" {
     assert sim.particle_sets[0].hue == target_hue
     assert !sim.particle_sets[0].needs_update
     assert sim.particle_sets[0].hue == target_hue
+    // The wrap switched to the shared snapshot slot without copying point storage.
+    assert sim.particle_sets[0].baked_slot == new_slot
+    assert sim.particle_sets[0].baked_version == sim.orbit_version
+    // Another set still rendering the old epoch keeps its snapshot intact.
+    assert sim.particle_sets[1].baked_slot == old_slot
+    assert sim.baked_orbits[old_slot].subsets[0][0][0] == old_points[0]
+    assert sim.baked_orbits[old_slot].subsets[0][0][1] == old_points[1]
     let _ = first_hue
 }
 
@@ -287,10 +299,11 @@ test "apply orbit params rebakes all sets and keeps history" {
     assert sim.orbit_params.a == 12.5 && sim.orbit_params.c == 9.0
     assert sim.orbit_version == v0 + 1
     assert sim.orbit_history.len() == 1 && sim.history_pos == 0
-    for ps in sim.particle_sets {
+    for i in 0..sim.particle_sets.len() {
+        let ps = sim.particle_sets[i]
         assert ps.baked_version == sim.orbit_version
         assert !ps.needs_update
-        assert ps.points.len() == sim.settings.points_per_subset
+        assert sim.baked_point_count(i) == sim.settings.points_per_subset
     }
     for p in sim.orbit_subsets[0] { assert std.f32.is_finite(p[0]) && std.f32.is_finite(p[1]) }
 }
@@ -379,7 +392,8 @@ test "build orbit data pads short sets with zeros" {
     sim.settings.subset_count = 1
     sim.settings.level_count = 1
     sim.full_rebuild()
-    sim.particle_sets[0].points = [[1.0, 2.0], [3.0, 4.0]]
+    let short: Vec<[f32; 2]> = [[1.0, 2.0], [3.0, 4.0]]
+    sim.replace_set_points(0, short)
     let data = sim.build_orbit_data()
     assert data.len() == 8
     assert data[0][0] == 1.0 && data[1][1] == 4.0

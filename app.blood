@@ -213,8 +213,9 @@ pub struct AppState {
     pub gpu: bool
     pub gpu_points: Vec<f32>
     pub gpu_meta: Vec<f32>
-    /// Orbit version last uploaded for each set, and the configured GPU buffer layout.
-    pub gpu_baked: Vec<u64>
+    /// Shared GPU orbit slots: (snapshot version, subset) uploaded at each slot index.
+    pub gpu_pair_version: Vec<u64>
+    pub gpu_pair_subset: Vec<u64>
     pub gpu_cfg_ok: bool
     pub gpu_cfg_sets: u64
     pub gpu_cfg_pps: u64
@@ -257,7 +258,8 @@ pub fn AppState.with_seed(seed: u64) -> AppState {
         gpu: false
         gpu_points: []
         gpu_meta: []
-        gpu_baked: []
+        gpu_pair_version: []
+        gpu_pair_subset: []
         gpu_cfg_ok: false
         gpu_cfg_sets: 0
         gpu_cfg_pps: 0
@@ -867,6 +869,9 @@ pub fn run(opts: CliOptions) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemePr
         }
     }
     let _ = sh.set_theme(state.theme)
+    if state.gpu {
+        let _ = GpuParticles.prewarm()
+    }
     std.sys.Stdio.eprintln("hopalong seed=${seed} orbit=${state.sim.formula.label()} a=${state.sim.orbit_params.a} b=${state.sim.orbit_params.b} c=${state.sim.orbit_params.c} d=${state.sim.orbit_params.d} e=${state.sim.orbit_params.e} gpu=${state.gpu}")
     let fixed_dt: f32 = if opts.dt is .Some(d) { d } else { 0.0 }
     let max_steps: Option<u64> = opts.steps

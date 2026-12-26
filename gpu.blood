@@ -5,6 +5,7 @@ namespace bloody_hopalong
 
 pub extern service GpuParticles {
     fn available() -> i32 = "hopalong_gpu_available";
+    fn prewarm() -> i32 = "hopalong_gpu_prewarm";
     fn attach(host: u64, on: i32) -> i32 = "hopalong_gpu_attach";
     fn set_sprite(rgba: [u8], w: u64, h: u64) -> i32 = "hopalong_gpu_set_sprite";
     fn configure(sets: u64, points_per_subset: u64) -> i32 = "hopalong_gpu_configure";
@@ -18,40 +19,41 @@ pub fn gpu_available() -> bool needs { GpuParticles } {
     GpuParticles.available() != 0
 }
 
-/// Uploads the galaxy sprite core as RGBA with `lum` in all four bytes (the original renderer
-/// sets alpha to the pixel luminance). The 128px sprite is cropped to its central 64px and
-/// box-filtered 4x to 16px, matching the 0.25x billboard that samples its bright core.
+/// Uploads the whole galaxy sprite as RGBA with `lum` in all four bytes (the original renderer
+/// sets alpha to the pixel luminance). The 128px sprite is box-filtered 4x to 32px, and the
+/// shader discards only alpha below 0.02 so the soft halo survives with a crisp core.
 pub fn gpu_upload_sprite(sprite: Sprite) -> i32 needs { GpuParticles } {
     let rgba = gpu_sprite_rgba(sprite)
     let (w, h) = gpu_sprite_size(sprite)
     GpuParticles.set_sprite(rgba.view_of(), w, h)
 }
 
-/// Sprite dimensions sent to the GPU: 16x16 for the 128px galaxy sprite, else the source size.
+/// Sprite dimensions sent to the GPU: 32x32 for the 128px galaxy sprite, else the source size.
 pub fn gpu_sprite_size(sprite: Sprite) -> (u64, u64) {
-    if sprite.w == 128 && sprite.h == 128 { (16, 16) } else { (sprite.w, sprite.h) }
+    if sprite.w == 128 && sprite.h == 128 { (32, 32) } else { (sprite.w, sprite.h) }
 }
 
-/// RGBA bytes sent to the GPU: the galaxy sprite core is cropped to its central 64px and
-/// box-filtered 4x to 16px; any other sprite is replicated from luminance.
+/// RGBA bytes sent to the GPU: the whole 128px galaxy sprite is box-filtered 4x to 32px so the
+/// soft halo and bright core both remain; any other sprite is replicated from luminance.
 pub fn gpu_sprite_rgba(sprite: Sprite) -> Vec<u8> {
     if sprite.w == 128 && sprite.h == 128 {
-        let rgba = Vec.with_capacity<u8>(16 * 16 * 4)
-        for y in 0..16 {
-            for x in 0..16 {
+        let rgba = std.Vec.filled<u8>(32 * 32 * 4, 0u8)
+        for y in 0..32 {
+            for x in 0..32 {
                 let sum: u32 = 0
                 for sy in 0..4 {
                     for sx in 0..4 {
-                        let px = 32 + x * 4 + sx
-                        let py = 32 + y * 4 + sy
+                        let px = x * 4 + sx
+                        let py = y * 4 + sy
                         sum += sprite.lum[py * 128 + px].to_u32()
                     }
                 }
                 let l = ((sum + 8) / 16).to_u8()
-                rgba.push(l)
-                rgba.push(l)
-                rgba.push(l)
-                rgba.push(l)
+                let o = (y * 32 + x) * 4
+                rgba[o] = l
+                rgba[o + 1] = l
+                rgba[o + 2] = l
+                rgba[o + 3] = l
             }
         }
         return rgba
@@ -80,19 +82,41 @@ pub fn mat4_cols(m: math.Mat4) -> [f32; 16] {
     ]
 }
 
-/// Packs per-set metadata: z, sin, cos, orbit_offset, r, g, b, a (8 floats each).
+/// Packs per-set metadata directly from the particle sets: z, sin, cos, orbit_offset, r, g, b, a
+/// (8 floats each). Avoids the intermediate `SetMetadata` vector and extra sin/cos pass.
 pub fn pack_gpu_meta(sim: HopalongSim, mut out: Vec<f32>) {
     out.clear()
-    let metas = sim.build_set_metadata()
-    for m in metas {
-        out.push(m.z_position)
-        out.push(m.sin_rotation)
-        out.push(m.cos_rotation)
-        out.push(m.orbit_offset.to_f32())
-        out.push(m.color[0])
-        out.push(m.color[1])
-        out.push(m.color[2])
-        out.push(m.color[3])
+    let n = sim.settings.points_per_subset
+    for i in 0..sim.particle_sets.len() {
+        let ps = sim.particle_sets[i]
+        let (sin_rot, cos_rot) = std.f32.sin_cos(ps.z_rotation)
+        let c = ps.cached_color
+        out.push(ps.z_position)
+        out.push(sin_rot)
+        out.push(cos_rot)
+        out.push((i * n).to_f32())
+        out.push(c[0].to_f32() / 255.0)
+        out.push(c[1].to_f32() / 255.0)
+        out.push(c[2].to_f32() / 255.0)
+        out.push(c[3].to_f32() / 255.0)
+    }
+}
+
+/// Packs per-set metadata with explicit shared-snapshot orbit offsets (points per buffer slot).
+pub fn pack_gpu_meta_with(sim: HopalongSim, offsets: [u32], mut out: Vec<f32>) {
+    out.clear()
+    for i in 0..sim.particle_sets.len() {
+        let ps = sim.particle_sets[i]
+        let (sin_rot, cos_rot) = std.f32.sin_cos(ps.z_rotation)
+        let c = ps.cached_color
+        out.push(ps.z_position)
+        out.push(sin_rot)
+        out.push(cos_rot)
+        out.push(if i < offsets.len() { offsets[i].to_f32() } else { 0.0 })
+        out.push(c[0].to_f32() / 255.0)
+        out.push(c[1].to_f32() / 255.0)
+        out.push(c[2].to_f32() / 255.0)
+        out.push(c[3].to_f32() / 255.0)
     }
 }
 
@@ -109,37 +133,67 @@ pub fn gpu_send_frame(mut s: AppState) -> i32 needs { GpuParticles } {
             s.gpu_cfg_ok = true
             s.gpu_cfg_sets = num_sets
             s.gpu_cfg_pps = n_pts
-            s.gpu_baked.clear()
-            for _ in 0..num_sets { s.gpu_baked.push(std.u64.MAX) }
+            s.gpu_pair_version.clear()
+            s.gpu_pair_subset.clear()
+            for _ in 0..num_sets {
+                s.gpu_pair_version.push(std.u64.MAX)
+                s.gpu_pair_subset.push(std.u64.MAX)
+            }
         } else {
             s.gpu_cfg_ok = false
             if rc == 2 { return 2 }
             return 0
         }
     }
+    // Upload each shared (snapshot version, subset) array once; metadata points sets at its offset.
+    let offsets = std.Vec.filled<u32>(num_sets, 0u32)
+    let used = std.Vec.filled<bool>(num_sets, false)
     for si in 0..num_sets {
-        let ver = sim.particle_sets[si].baked_version
-        if si < s.gpu_baked.len() && s.gpu_baked[si] != ver {
+        let ps = sim.particle_sets[si]
+        let ver = ps.baked_version
+        let sub = ps.subset_index
+        let found: i64 = -1
+        for j in 0..num_sets {
+            if s.gpu_pair_version[j] == ver && s.gpu_pair_subset[j] == sub {
+                found = j.to_i64()
+                break
+            }
+        }
+        let slot_idx: u64 = 0
+        if found >= 0 {
+            slot_idx = found.to_u64()
+            used[slot_idx] = true
+        } else {
+            let free: i64 = -1
+            for j in 0..num_sets {
+                if !used[j] { free = j.to_i64(); break }
+            }
+            if free < 0 { s.gpu_cfg_ok = false; return 0 }
+            slot_idx = free.to_u64()
+            used[slot_idx] = true
+            s.gpu_pair_version[slot_idx] = ver
+            s.gpu_pair_subset[slot_idx] = sub
             s.gpu_points.clear()
-            let pts = sim.particle_sets[si].points
-            let len = std.num.min<u64>(pts.len(), n_pts)
+            let ps = sim.particle_sets[si]
+            let len = std.num.min<u64>(sim.baked_point_count(si), n_pts)
             for pi in 0..len {
-                let p = pts[pi]
+                let p = sim.baked_point(si, pi)
                 s.gpu_points.push(p[0])
                 s.gpu_points.push(p[1])
             }
+            let _ = ps
             for _ in len..n_pts {
                 s.gpu_points.push(0.0)
                 s.gpu_points.push(0.0)
             }
-            if GpuParticles.set_points(si, s.gpu_points.view_of(), n_pts) == 0 {
+            if GpuParticles.set_points(slot_idx, s.gpu_points.view_of(), n_pts) == 0 {
                 s.gpu_cfg_ok = false
                 return 0
             }
-            s.gpu_baked[si] = ver
         }
+        offsets[si] = (slot_idx * n_pts).to_u32()
     }
-    pack_gpu_meta(sim, mut s.gpu_meta)
+    pack_gpu_meta_with(sim, offsets.view_of(), mut s.gpu_meta)
     let uniforms = build_uniforms(sim, s.vp_w / s.vp_h)
     let vp = mat4_cols(uniforms.view_proj)
     let cam: [f32; 3] = [uniforms.camera_pos.x, uniforms.camera_pos.y, uniforms.camera_pos.z]

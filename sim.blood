@@ -143,18 +143,23 @@ pub struct SimSettings {
     pub mouse_locked: bool = true
 }
 
+/// One orbit version shared by every particle set baked at that epoch.
+pub struct BakedOrbit {
+    pub version: u64
+    pub subsets: Vec<Vec<[f32; 2]>>
+}
+
 pub struct ParticleSetState {
     pub z_position: f32
     pub z_rotation: f32
     pub needs_update: bool
     pub subset_index: u64
     pub level_index: u64
-    /// Baked copy of the 2D orbit points this set currently renders. It changes only when the
-    /// set wraps past the camera, which gives the gradual fly-through transition.
-    pub points: Vec<[f32; 2]>
     pub hue: f32
     pub cached_color: [u8; 4]
-    /// Orbit version of the baked `points` copy; it changes when the set wraps.
+    /// Shared snapshot slot (`baked_orbits[baked_slot].subsets[subset_index]`).
+    pub baked_slot: u64
+    /// Orbit version of the baked snapshot; it changes when the set wraps.
     pub baked_version: u64
 }
 
@@ -196,6 +201,9 @@ pub struct HopalongSim {
     /// Visited orbits for previous/next navigation; `history_pos` is the current entry.
     pub orbit_history: Vec<OrbitSnapshot>
     pub history_pos: u64
+    /// Shared orbit snapshots; sets hold a slot index instead of copying point storage.
+    pub baked_orbits: Vec<BakedOrbit>
+    pub latest_baked_slot: u64
     rng: std.rand.Rng
 }
 
@@ -219,6 +227,8 @@ pub fn HopalongSim.with_seed(seed: u64) -> HopalongSim {
         hold_orbit: false
         orbit_history: []
         history_pos: 0
+        baked_orbits: []
+        latest_baked_slot: 0
         rng: std.rand.seeded(seed)
     }
     sim.full_rebuild()
@@ -240,6 +250,8 @@ pub fn HopalongSim.full_rebuild(mut sim: HopalongSim) {
     sim.orbit_subsets = generate_orbit_with(mut sim.rng, params, formula, subset_count, points_per_subset)
     sim.hue_values = generate_hues_with(mut sim.rng, subset_count)
     sim.orbit_version = sim.orbit_version.wrapping_add(1)
+    sim.particle_sets.clear()
+    sim.install_baked()
     sim.init_particle_sets()
     sim.regen_timer = 0.0
     sim.needs_rebuild = false
@@ -289,6 +301,27 @@ priv fn HopalongSim.shuffle_params(mut sim: HopalongSim) {
     sim.formula = formula
 }
 
+/// Frees point storage of snapshots no set references any more.
+priv fn HopalongSim.drop_unused_baked(mut sim: HopalongSim) {
+    let len = sim.baked_orbits.len()
+    if len == 0 { return }
+    let used = std.Vec.filled<bool>(len, false)
+    for ps in sim.particle_sets {
+        if ps.baked_slot < len { used[ps.baked_slot] = true }
+    }
+    for i in 0..len {
+        if !used[i] { sim.baked_orbits[i].subsets.clear() }
+    }
+}
+
+/// Stores the staging orbit as one shared snapshot for sets that wrap next.
+priv fn HopalongSim.install_baked(mut sim: HopalongSim) {
+    sim.drop_unused_baked()
+    let slot = sim.baked_orbits.len()
+    sim.baked_orbits.push(BakedOrbit { version: sim.orbit_version, subsets: sim.orbit_subsets.clone() })
+    sim.latest_baked_slot = slot
+}
+
 priv fn HopalongSim.init_particle_sets(mut sim: HopalongSim) {
     let num_levels = sim.settings.level_count
     let num_subsets = sim.settings.subset_count
@@ -298,11 +331,6 @@ priv fn HopalongSim.init_particle_sets(mut sim: HopalongSim) {
             let z = -(LEVEL_DEPTH * level.to_f32())
                 - (subset.to_f32() * LEVEL_DEPTH / num_subsets.to_f32())
                 + SCALE_FACTOR / 2.0
-            let points = if subset < sim.orbit_subsets.len() {
-                sim.orbit_subsets[subset].clone()
-            } else {
-                []
-            }
             let hue = if subset < sim.hue_values.len() { sim.hue_values[subset] } else { 0.0 }
             sim.particle_sets.push(ParticleSetState {
                 z_position: z
@@ -310,9 +338,9 @@ priv fn HopalongSim.init_particle_sets(mut sim: HopalongSim) {
                 needs_update: false
                 subset_index: subset
                 level_index: level
-                points
                 hue
                 cached_color: hsv_to_rgba_u8(hue, DEF_SATURATION, DEF_BRIGHTNESS)
+                baked_slot: sim.latest_baked_slot
                 baked_version: sim.orbit_version
             })
         }
@@ -346,10 +374,9 @@ pub fn HopalongSim.update(mut sim: HopalongSim, dt: f32) {
             ps.z_position = -(top_level * LEVEL_DEPTH)
             if ps.needs_update {
                 let idx = ps.subset_index
-                if idx < sim.orbit_subsets.len() {
-                    ps.points = sim.orbit_subsets[idx].clone()
-                    ps.baked_version = sim.orbit_version
-                }
+                // Switch to the shared latest snapshot; no point storage is copied.
+                ps.baked_slot = sim.latest_baked_slot
+                ps.baked_version = sim.orbit_version
                 if idx < sim.hue_values.len() {
                     ps.hue = sim.hue_values[idx]
                     ps.cached_color = hsv_to_rgba_u8(ps.hue, DEF_SATURATION, DEF_BRIGHTNESS)
@@ -378,6 +405,7 @@ pub fn HopalongSim.regenerate_orbit(mut sim: HopalongSim) {
     sim.orbit_subsets = generate_orbit_with(mut sim.rng, params, formula, subset_count, points_per_subset)
     sim.hue_values = generate_hues_with(mut sim.rng, subset_count)
     sim.orbit_version = sim.orbit_version.wrapping_add(1)
+    sim.install_baked()
     for ps in mut sim.particle_sets {
         ps.needs_update = true
     }
@@ -411,6 +439,7 @@ priv fn HopalongSim.restore_history(mut sim: HopalongSim, idx: u64) {
     sim.orbit_subsets = move subsets
     sim.hue_values = move hues
     sim.orbit_version = sim.orbit_version.wrapping_add(1)
+    sim.install_baked()
     for ps in mut sim.particle_sets {
         ps.needs_update = true
     }
@@ -462,6 +491,8 @@ pub fn HopalongSim.resize_orbit(mut sim: HopalongSim, subset_count: u64, points_
         sim.hue_values = generate_hues_with(mut sim.rng, subs)
     }
     sim.orbit_version = sim.orbit_version.wrapping_add(1)
+    sim.particle_sets.clear()
+    sim.install_baked()
     sim.init_particle_sets()
     sim.regen_timer = 0.0
     sim.orbit_history.clear()
@@ -478,6 +509,8 @@ pub fn HopalongSim.apply_orbit_params(mut sim: HopalongSim, params: OrbitParams,
     let pts = sim.settings.points_per_subset
     sim.orbit_subsets = generate_orbit_with(mut sim.rng, clean, formula, subs, pts)
     sim.orbit_version = sim.orbit_version.wrapping_add(1)
+    sim.particle_sets.clear()
+    sim.install_baked()
     sim.init_particle_sets()
     sim.regen_timer = 0.0
     sim.orbit_history.clear()
@@ -494,6 +527,33 @@ pub fn HopalongSim.reset_defaults(mut sim: HopalongSim) {
 /// Total number of particles across all sets.
 pub fn HopalongSim.total_particles(sim: HopalongSim) -> u64 {
     sim.settings.level_count * sim.settings.subset_count * sim.settings.points_per_subset
+}
+
+/// Number of points in the shared snapshot subset this set renders.
+pub fn HopalongSim.baked_point_count(sim: HopalongSim, set_index: u64) -> u64 {
+    if set_index >= sim.particle_sets.len() { return 0 }
+    let ps = sim.particle_sets[set_index]
+    if ps.baked_slot >= sim.baked_orbits.len() || ps.subset_index >= sim.baked_orbits[ps.baked_slot].subsets.len() { return 0 }
+    sim.baked_orbits[ps.baked_slot].subsets[ps.subset_index].len()
+}
+
+/// One point from the shared snapshot subset this set renders.
+pub fn HopalongSim.baked_point(sim: HopalongSim, set_index: u64, pi: u64) -> [f32; 2] {
+    if set_index >= sim.particle_sets.len() { return [0.0, 0.0] }
+    let ps = sim.particle_sets[set_index]
+    if ps.baked_slot >= sim.baked_orbits.len() || ps.subset_index >= sim.baked_orbits[ps.baked_slot].subsets.len() { return [0.0, 0.0] }
+    let sub = sim.baked_orbits[ps.baked_slot].subsets[ps.subset_index]
+    if pi >= sub.len() { return [0.0, 0.0] }
+    sub[pi]
+}
+
+/// Replaces the points stored for a set's shared snapshot subset (used by tests and replay).
+pub fn HopalongSim.replace_set_points(mut sim: HopalongSim, set_index: u64, points: Vec<[f32; 2]>) {
+    if set_index >= sim.particle_sets.len() { return }
+    let ps = sim.particle_sets[set_index]
+    if ps.baked_slot >= sim.baked_orbits.len() { return }
+    if ps.subset_index >= sim.baked_orbits[ps.baked_slot].subsets.len() { return }
+    sim.baked_orbits[ps.baked_slot].subsets[ps.subset_index] = points.clone()
 }
 
 /// Builds per-set metadata for upload. Called every frame.
@@ -525,9 +585,9 @@ pub fn HopalongSim.build_orbit_data(sim: HopalongSim) -> Vec<[f32; 2]> {
     let n = sim.settings.points_per_subset
     let out = Vec.with_capacity<[f32; 2]>(sim.particle_sets.len() * n)
     for si in 0..sim.particle_sets.len() {
-        let len = std.num.min<u64>(sim.particle_sets[si].points.len(), n)
+        let len = std.num.min<u64>(sim.baked_point_count(si), n)
         for pi in 0..len {
-            out.push(sim.particle_sets[si].points[pi])
+            out.push(sim.baked_point(si, pi))
         }
         for _ in len..n {
             out.push([0.0, 0.0])

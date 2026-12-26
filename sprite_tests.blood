@@ -60,3 +60,13 @@ test "rasterizer owns the decoded galaxy sprite" {
     assert r.sprite.w == 128 && r.sprite.h == 128
     assert r.sprite.lum_at(64, 64) == 1.0
 }
+
+test "embedded galaxy_data matches assets/galaxy.png" {
+    provide { std.sys.Host } {
+        let disk = std.sys.Fs.read("assets/galaxy.png") catch { _ => { assert false; return } }
+        assert disk.len() == GALAXY_PNG.len()
+        for i in 0..disk.len() {
+            if disk[i] != GALAXY_PNG[i] { assert false; return }
+        }
+    }
+}

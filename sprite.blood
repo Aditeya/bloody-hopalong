@@ -58,11 +58,14 @@ pub fn Sprite.sample(s: Sprite, x: f32, y: f32) -> f32 {
     s.lum_at(x.to_u64(), y.to_u64())
 }
 
-/// 3x3 splat weights sampled from the sprite at the quad footprint the original shader uses
+/// Splat weights sampled from the sprite at the quad footprint the original shader uses
 /// (a billboard 1% of the frame in each axis, in buffer pixels). Each weight is `lum * lum`,
 /// the shader's `tex.rgb * tex.a` product for the grayscale galaxy sprite.
-pub fn Sprite.kernel9(s: Sprite, buf_w: f32, buf_h: f32) -> [f32; 9] {
-    let k: [f32; 9] = [0.0; 9]
+/// Returns a row-major `(2*ry+1) x (2*rx+1)` grid.
+pub fn Sprite.kernel_weights(s: Sprite, buf_w: f32, buf_h: f32, rx: u64, ry: u64) -> Vec<f32> {
+    let cols = rx * 2 + 1
+    let rows = ry * 2 + 1
+    let k = std.Vec.filled<f32>(cols * rows, 0.0)
     if s.w == 0 || s.h == 0 { return k }
     let fw = std.f32.max(0.01 * buf_w, 0.01)
     let fh = std.f32.max(0.01 * buf_h, 0.01)
@@ -72,8 +75,10 @@ pub fn Sprite.kernel9(s: Sprite, buf_w: f32, buf_h: f32) -> [f32; 9] {
     let hh = hf * 0.5
     let cell_w = wf / fw
     let cell_h = hf / fh
-    for dy in -1i64..=1i64 {
-        for dx in -1i64..=1i64 {
+    let rx_i = rx.to_i64()
+    let ry_i = ry.to_i64()
+    for dy in -ry_i..=ry_i {
+        for dx in -rx_i..=rx_i {
             // Average `lum * lum` over the sprite area covered by this buffer pixel cell.
             let acc: f32 = 0.0
             for oy in 0..4 {
@@ -86,8 +91,18 @@ pub fn Sprite.kernel9(s: Sprite, buf_w: f32, buf_h: f32) -> [f32; 9] {
                     acc += lum * lum
                 }
             }
-            k[((dy + 1i64) * 3i64 + (dx + 1i64)).to_u64()] = acc / 16.0
+            let idx = ((dy + ry_i) * cols.to_i64() + (dx + rx_i)).to_u64()
+            k[idx] = acc / 16.0
         }
     }
+    k
+}
+
+/// 3x3 splat weights (the original single-radius kernel).
+pub fn Sprite.kernel9(s: Sprite, buf_w: f32, buf_h: f32) -> [f32; 9] {
+    let k: [f32; 9] = [0.0; 9]
+    let v = s.kernel_weights(buf_w, buf_h, 1, 1)
+    if v.len() < 9 { return k }
+    for i in 0..9 { k[i] = v[i] }
     k
 }
