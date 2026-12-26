@@ -213,13 +213,18 @@ test "wraparound rebakes orbit points and hue" {
     let sim = HopalongSim.with_seed(13)
     sim.settings.speed = 0.0
     sim.settings.rotation_speed = 0.0
+    let old_slot = sim.particle_sets[0].baked_slot
+    let old_points = sim.baked_orbits[old_slot].subsets[0][0]
     sim.regenerate_orbit()
     // Every set is flagged for lazy update and none has wrapped yet.
     for ps in sim.particle_sets {
         assert ps.needs_update
+        assert ps.baked_slot == old_slot
     }
     let first_hue = sim.particle_sets[0].hue
     let target_hue = sim.hue_values[0]
+    let new_slot = sim.latest_baked_slot
+    assert new_slot != old_slot
     // Push the first set past the camera with one wrap.
     sim.particle_sets[0].z_position = sim.camera_z + 1.0
     sim.update(0.016)
@@ -227,5 +232,179 @@ test "wraparound rebakes orbit points and hue" {
     assert sim.particle_sets[0].hue == target_hue
     assert !sim.particle_sets[0].needs_update
     assert sim.particle_sets[0].hue == target_hue
+    // The wrap switched to the shared snapshot slot without copying point storage.
+    assert sim.particle_sets[0].baked_slot == new_slot
+    assert sim.particle_sets[0].baked_version == sim.orbit_version
+    // Another set still rendering the old epoch keeps its snapshot intact.
+    assert sim.particle_sets[1].baked_slot == old_slot
+    assert sim.baked_orbits[old_slot].subsets[0][0][0] == old_points[0]
+    assert sim.baked_orbits[old_slot].subsets[0][0][1] == old_points[1]
     let _ = first_hue
+}
+
+test "seeded orbit choices are deterministic and inside ranges" {
+    let (p1, f1) = seeded_orbit_choice(99)
+    let (p2, f2) = seeded_orbit_choice(99)
+    assert p1.a == p2.a && p1.b == p2.b && p1.c == p2.c && p1.d == p2.d && p1.e == p2.e
+    assert f1 == f2
+    assert p1.a >= A_RANGE_LO && p1.a <= A_RANGE_HI
+    assert p1.b >= B_RANGE_LO && p1.b <= B_RANGE_HI
+    assert p1.c >= C_RANGE_LO && p1.c <= C_RANGE_HI
+    assert p1.d >= D_RANGE_LO && p1.d <= D_RANGE_HI
+    assert p1.e >= E_RANGE_LO && p1.e <= E_RANGE_HI
+    let seen = [false, false, false]
+    for seed in 0..40u64 {
+        let (_, f) = seeded_orbit_choice(seed)
+        seen[f.index()] = true
+    }
+    assert seen[0] && seen[1] && seen[2]
+}
+
+test "orbit parameters sanitize NaN and out-of-range values" {
+    let bad = OrbitParams { a: std.f32.NAN, b: 99.0, c: -10.0, d: std.f32.INFINITY, e: 12.5 }
+    let clean = bad.sanitized()
+    assert clean.a == 0.0
+    assert clean.b == B_RANGE_HI
+    assert clean.c == C_RANGE_LO
+    assert clean.d >= D_RANGE_LO && clean.d <= D_RANGE_HI && std.f32.is_finite(clean.d)
+    assert clean.e == E_RANGE_HI
+}
+
+test "each orbit formula generates finite distinct orbit points" {
+    let params = OrbitParams { a: 0.0, b: 1.0, c: 10.0, d: 5.0, e: 6.0 }
+    let s0 = generate_orbit_formula(params, .Sqrt, 1, 200, 7)
+    let s1 = generate_orbit_formula(params, .FourthRoot, 1, 200, 7)
+    let s2 = generate_orbit_formula(params, .Log, 1, 200, 7)
+    let differs01 = false
+    let differs02 = false
+    for i in 0..200u64 {
+        for p in s0[0][i] { assert std.f32.is_finite(p) }
+        for p in s1[0][i] { assert std.f32.is_finite(p) }
+        for p in s2[0][i] { assert std.f32.is_finite(p) }
+        if s0[0][i][0] != s1[0][i][0] || s0[0][i][1] != s1[0][i][1] { differs01 = true }
+        if s0[0][i][0] != s2[0][i][0] || s0[0][i][1] != s2[0][i][1] { differs02 = true }
+    }
+    assert differs01 && differs02
+    assert OrbitFormula.label(.Sqrt) == "sqrt"
+    assert OrbitFormula.from_label("root4") is .Some(.FourthRoot)
+    assert OrbitFormula.from_index(2) is .Log
+}
+
+test "apply orbit params rebakes all sets and keeps history" {
+    let sim = HopalongSim.with_seed(21)
+    let v0 = sim.orbit_version
+    let params = OrbitParams { a: 12.5, b: 0.8, c: 9.0, d: 2.0, e: 4.0 }
+    sim.apply_orbit_params(params, .Log)
+    assert sim.formula is .Log
+    assert sim.orbit_params.a == 12.5 && sim.orbit_params.c == 9.0
+    assert sim.orbit_version == v0 + 1
+    assert sim.orbit_history.len() == 1 && sim.history_pos == 0
+    for i in 0..sim.particle_sets.len() {
+        let ps = sim.particle_sets[i]
+        assert ps.baked_version == sim.orbit_version
+        assert !ps.needs_update
+        assert sim.baked_point_count(i) == sim.settings.points_per_subset
+    }
+    for p in sim.orbit_subsets[0] { assert std.f32.is_finite(p[0]) && std.f32.is_finite(p[1]) }
+}
+
+test "same seed produces identical orbit points" {
+    let params = OrbitParams { a: 3.0, b: 1.1, c: 9.5, d: 2.5, e: 4.5 }
+    let a = generate_orbit(params, 3, 120, 55)
+    let b = generate_orbit(params, 3, 120, 55)
+    for si in 0..3u64 {
+        for pi in 0..120u64 {
+            assert a[si][pi][0] == b[si][pi][0] && a[si][pi][1] == b[si][pi][1]
+        }
+    }
+    let s1 = HopalongSim.with_seed(77)
+    let s2 = HopalongSim.with_seed(77)
+    assert s1.orbit_params.a == s2.orbit_params.a && s1.formula == s2.formula
+    for pi in 0..s1.orbit_subsets[0].len() {
+        assert s1.orbit_subsets[0][pi][0] == s2.orbit_subsets[0][pi][0]
+        assert s1.orbit_subsets[0][pi][1] == s2.orbit_subsets[0][pi][1]
+    }
+    assert s1.orbit_subsets[0][0][0] != HopalongSim.with_seed(78).orbit_subsets[0][0][0] || s1.orbit_params.a != HopalongSim.with_seed(78).orbit_params.a
+}
+
+test "orbit points normalize to the scale factor bounds" {
+    let params = OrbitParams { a: 7.0, b: 0.7, c: 12.0, d: 4.0, e: 5.0 }
+    let subsets = generate_orbit_formula(params, .Sqrt, 2, 400, 9)
+    let min_x = std.f32.MAX
+    let max_x = -std.f32.MAX
+    let min_y = std.f32.MAX
+    let max_y = -std.f32.MAX
+    for sub in subsets {
+        for p in sub {
+            if p[0] < min_x { min_x = p[0] }
+            if p[0] > max_x { max_x = p[0] }
+            if p[1] < min_y { min_y = p[1] }
+            if p[1] > max_y { max_y = p[1] }
+            assert p[0] >= -SCALE_FACTOR - 0.01 && p[0] <= SCALE_FACTOR + 0.01
+            assert p[1] >= -SCALE_FACTOR - 0.01 && p[1] <= SCALE_FACTOR + 0.01
+        }
+    }
+    assert min_x >= -SCALE_FACTOR - 0.01 && max_x <= SCALE_FACTOR + 0.01
+    assert std.f32.abs(min_x + SCALE_FACTOR) < 0.05
+    assert std.f32.abs(max_x - SCALE_FACTOR) < 0.05
+    assert std.f32.abs(min_y + SCALE_FACTOR) < 0.05
+    assert std.f32.abs(max_y - SCALE_FACTOR) < 0.05
+}
+
+test "regeneration after three seconds and pause, hold, and speed zero stop it" {
+    let sim = HopalongSim.with_seed(14)
+    sim.settings.speed = 100.0
+    sim.regen_timer = ORBIT_REGEN_INTERVAL - 0.001
+    let v0 = sim.orbit_version
+    sim.update(0.01)
+    assert sim.orbit_version == v0 + 1
+    assert sim.regen_timer == 0.0
+    for ps in sim.particle_sets { assert ps.needs_update }
+
+    // Hold stops the timer; N still generates a new orbit.
+    sim.hold_orbit = true
+    sim.regen_timer = ORBIT_REGEN_INTERVAL - 0.001
+    sim.update(0.01)
+    assert sim.orbit_version == v0 + 1
+    sim.next_orbit()
+    assert sim.orbit_version == v0 + 2
+    sim.hold_orbit = false
+
+    // Speed zero keeps the orbit.
+    sim.settings.speed = 0.0
+    sim.regen_timer = ORBIT_REGEN_INTERVAL - 0.001
+    sim.update(0.01)
+    assert sim.orbit_version == v0 + 2
+
+    // Pause freezes particle movement and regeneration.
+    sim.settings.speed = 100.0
+    sim.paused = true
+    let z0 = sim.particle_sets[0].z_position
+    sim.regen_timer = ORBIT_REGEN_INTERVAL - 0.001
+    sim.update(0.5)
+    assert sim.orbit_version == v0 + 2
+    assert sim.particle_sets[0].z_position == z0
+}
+
+test "build orbit data pads short sets with zeros" {
+    let sim = HopalongSim.with_seed(15)
+    sim.settings.points_per_subset = 8
+    sim.settings.subset_count = 1
+    sim.settings.level_count = 1
+    sim.full_rebuild()
+    let short: Vec<[f32; 2]> = [[1.0, 2.0], [3.0, 4.0]]
+    sim.replace_set_points(0, short)
+    let data = sim.build_orbit_data()
+    assert data.len() == 8
+    assert data[0][0] == 1.0 && data[1][1] == 4.0
+    for i in 2..8u64 { assert data[i][0] == 0.0 && data[i][1] == 0.0 }
+}
+
+test "hue near one maps to red" {
+    let rgba = hsv_to_rgba(0.999, 1.0, 1.0)
+    assert approx(rgba[0], 1.0, 0.01)
+    assert approx(rgba[1], 0.0, 0.01)
+    assert rgba[2] >= 0.0 && rgba[2] < 0.05
+    let u = hsv_to_rgba_u8(0.999, 1.0, 1.0)
+    assert u[0] == 255u8 && u[1] == 0u8 && u[2] <= 13u8
 }

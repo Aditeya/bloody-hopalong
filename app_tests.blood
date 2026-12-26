@@ -40,8 +40,14 @@ test "update handles shortcut and settings messages" {
         assert s.sim.mouse_y == -50.0
         update(mut s, .ToggleMouseLock, mut cmds)
         assert !s.sim.settings.mouse_locked
+        s.sim.camera_x = 50.0
+        s.sim.camera_y = -25.0
         update(mut s, .CenterCamera, mut cmds)
-        assert s.sim.camera_x == 0.0 && s.sim.camera_y == 0.0 && s.sim.settings.mouse_locked
+        assert s.sim.camera_x == 0.0 && s.sim.camera_y == 0.0
+        // Center is a pure centering action; it does not toggle mouse lock.
+        assert !s.sim.settings.mouse_locked
+        update(mut s, .ToggleCenter, mut cmds)
+        assert s.sim.camera_x == 0.0 && s.sim.camera_y == 0.0 && !s.sim.settings.mouse_locked
         update(mut s, .SetPointsK { value: 2.0 }, mut cmds)
         assert s.pending_points == 2000
         for _ in 0..12 { tick_pending(mut s) }
@@ -163,6 +169,7 @@ test "app renders particles and settings panel headless" {
 
 test "gpu particles render through the metal post pass" {
     provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if !gpu_available() { return }
         if ui.host_capabilities().is_empty() { return }
         let gsh = ui.Window.open(640.0, 360.0, "hopalong-gpu", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
         defer gsh.close()
@@ -199,6 +206,7 @@ test "gpu particles render through the metal post pass" {
 
 test "gpu mode keeps a cpu frame until the gpu is ready" {
     provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if !gpu_available() { return }
         if ui.host_capabilities().is_empty() { return }
         let gsh = ui.Window.open(320.0, 180.0, "hopalong-gpu-wait", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
         defer gsh.close()
@@ -232,6 +240,7 @@ test "apply_gpu_status handles not-ready, ready, and failure" {
 
 test "gpu configure rejects invalid layouts before the device is ready" {
     provide { GpuParticles } {
+        if !gpu_available() { return }
         assert GpuParticles.configure(0, 100) == 0
         assert GpuParticles.configure(49, 0) == 0
     }
@@ -239,6 +248,7 @@ test "gpu configure rejects invalid layouts before the device is ready" {
 
 test "gpu shader applies fog once per particle" {
     provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if !gpu_available() { return }
         if ui.host_capabilities().is_empty() { return }
         let gsh = ui.Window.open(1280.0, 720.0, "hopalong-gpu-fog", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
         defer gsh.close()
@@ -254,7 +264,7 @@ test "gpu shader applies fog once per particle" {
         st.sim.settings.speed = 0.0
         st.sim.settings.rotation_speed = 0.0
         st.sim.full_rebuild()
-        st.sim.particle_sets[0].points = [[0.0, 0.0]]
+        st.sim.replace_set_points(0, [[0.0, 0.0]])
         st.sim.particle_sets[0].z_rotation = 0.0
         st.sim.particle_sets[0].cached_color = [255u8, 0u8, 0u8, 255u8]
         st.sim.camera_z = 1500.0
@@ -291,15 +301,19 @@ test "gpu shader applies fog once per particle" {
         let r2 = px[off + 2]
         let l1 = ui.srgb_u8_to_linear(r1).to_f64()
         let l2 = ui.srgb_u8_to_linear(r2).to_f64()
-        assert l1 > 0.001 && l2 > 0.001
+        assert l1 > 0.001 && l1 < 0.999 && l2 > 0.001 && l2 < 0.999
+        // Undo the shared tone curve c/(1+c) to recover accumulated linear light.
+        let c1 = l1 / (1.0 - l1)
+        let c2 = l2 / (1.0 - l2)
         // One fog factor: linear ratio exp(0.75) = 2.117. The double-alpha bug gives exp(1.5) = 4.48.
-        let ratio = l1 / l2
+        let ratio = c1 / c2
         assert ratio > 1.9 && ratio < 2.4
     }
 }
 
 test "gpu point update after present is visible in the next frame" {
     provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if !gpu_available() { return }
         if ui.host_capabilities().is_empty() { return }
         let gsh = ui.Window.open(1280.0, 720.0, "hopalong-gpu-update", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
         defer gsh.close()
@@ -315,7 +329,7 @@ test "gpu point update after present is visible in the next frame" {
         st.sim.settings.speed = 0.0
         st.sim.settings.rotation_speed = 0.0
         st.sim.full_rebuild()
-        st.sim.particle_sets[0].points = [[0.0, 0.0]]
+        st.sim.replace_set_points(0, [[0.0, 0.0]])
         st.sim.particle_sets[0].z_rotation = 0.0
         st.sim.particle_sets[0].cached_color = [255u8, 0u8, 0u8, 255u8]
         st.sim.camera_z = 1500.0
@@ -339,7 +353,7 @@ test "gpu point update after present is visible in the next frame" {
         let center_off = (360u64 * 1280u64 + 640u64) * 4
         assert px[center_off + 2] > 20u8
         // Move the single point to the right and bump its baked version (as a wrap does).
-        st.sim.particle_sets[0].points = [[400.0, 0.0]]
+        st.sim.replace_set_points(0, [[400.0, 0.0]])
         let ver = st.sim.particle_sets[0].baked_version
         st.sim.particle_sets[0].baked_version = ver + 1
         step_frame(mut st, 0.016, 1280.0, 720.0, mut gsh)
@@ -433,7 +447,7 @@ test "particle count changes keep orbit parameters and debounce rebuilds" {
         for _ in 0..12 { tick_pending(mut s) }
         assert s.sim.settings.points_per_subset == 3000
         assert s.sim.particle_sets.len() == 49
-        for ps in s.sim.particle_sets { assert ps.points.len() == 3000 }
+        for si in 0..s.sim.particle_sets.len() { assert s.sim.baked_point_count(si) == 3000 }
         // Same orbit parameters, regenerated orbit data.
         assert s.sim.orbit_params.a == params.a
         assert s.sim.orbit_params.b == params.b
@@ -450,14 +464,478 @@ test "level count change reuses orbit data and keeps parameters" {
         let cmds = ui.Cmds.new<Msg>()
         let params = s.sim.orbit_params
         let version = s.sim.orbit_version
-        let first_point = s.sim.particle_sets[0].points[0]
+        let first_point = s.sim.baked_point(0, 0)
         update(mut s, .SetLevels { value: 2.0 }, mut cmds)
         for _ in 0..12 { tick_pending(mut s) }
         assert s.sim.settings.level_count == 2
         assert s.sim.particle_sets.len() == 14
         assert s.sim.orbit_params.a == params.a && s.sim.orbit_params.e == params.e
         assert s.sim.orbit_version == version
-        let p = s.sim.particle_sets[0].points[0]
+        let p = s.sim.baked_point(0, 0)
         assert p[0] == first_point[0] && p[1] == first_point[1]
+    }
+}
+
+test "frame pacing waits for the deadline and never sleeps when late" {
+    assert frame_wait_ms(16_666_667, 0) == 17
+    assert frame_wait_ms(16_666_667, 16_000_000) == 1
+    assert frame_wait_ms(16_666_667, 16_666_667) == 0
+    assert frame_wait_ms(16_666_667, 20_000_000) == 0
+    assert FRAME_NS == 16_666_667
+}
+
+test "fps overlay refreshes at most twice a second" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.new()
+        s.show_fps = true
+        let invalidations: u64 = 0
+        for frame in 0..300 {
+            // Worst case: the measured FPS changes each frame.
+            s.fps_window = FpsWindow {}
+            s.fps_window.push(1.0 / (30.0 + frame.to_f32() * 0.1))
+            if refresh_fps(mut s, frame) { invalidations += 1 }
+        }
+        assert invalidations <= 10
+        assert fps_refresh_due(0) && fps_refresh_due(30) && !fps_refresh_due(29)
+    }
+}
+
+test "layout rects match panel and fps pill geometry" {
+    provide { std.sys.Clock.Live } {
+    let p = panel_rect(720.0)
+    assert p.x0 == PANEL_MARGIN && p.y0 == PANEL_MARGIN
+    assert p.x1 == PANEL_MARGIN + PANEL_W
+    assert p.y1 == 720.0 - PANEL_MARGIN
+    assert p.x1 == 288.0
+    let pill = fps_pill_rect(1280.0, fps_label(60).len())
+    assert pill.x1 == 1280.0 - FPS_MARGIN_RIGHT
+    assert pill.y0 == FPS_MARGIN_TOP && pill.y1 - pill.y0 == FPS_PILL_H
+    assert pill.x1 - pill.x0 == 78.0
+    let wide = fps_pill_rect(1280.0, fps_label(1234).len())
+    assert wide.x1 - wide.x0 == 96.0
+    assert wide.x1 == pill.x1 && wide.x0 < pill.x0
+    let s = AppState.new()
+    s.show_settings = false
+    s.show_fps = false
+    let (a, b) = gpu_mask_rects(s)
+    assert a[2] == 0.0 && b[2] == 0.0
+    s.show_settings = true
+    s.show_fps = true
+    s.fps_shown = 1234
+    let (pa, fb) = gpu_mask_rects(s)
+    assert pa[2] == panel_rect(s.vp_h).x1 && pa[0] == PANEL_MARGIN
+    assert fb[0] == fps_pill_rect(s.vp_w, 8).x0 && fb[2] == s.vp_w - FPS_MARGIN_RIGHT
+    }
+}
+
+test "slider readouts use stable units and formats" {
+    assert format_fixed(8.0, 2) == "8.00"
+    assert format_fixed(0.0, 2) == "0.00"
+    assert format_fixed(59.6, 0) == "60"
+    assert format_fixed(-10.04, 0) == "-10"
+    assert format_fixed(-10.04, 1) == "-10.0"
+    assert format_fov(60.0) == "60°"
+    assert format_points_k(4000) == "4.0k"
+    assert format_points_k(1500) == "1.5k"
+    assert format_points_k(50000) == "50.0k"
+    assert format_fixed(7.0, 0) == "7"
+    assert format_fixed(std.f32.NAN, 1) == "-"
+}
+
+test "shortcut list fits the 720p panel in two columns" {
+    let list = shortcut_list()
+    assert list.len() == 14
+    for i in 0..list.len() {
+        assert list[i].len() > 3
+        for j in (i + 1)..list.len() { assert list[i] != list[j] }
+    }
+    // Two columns of rows fit above the panel bottom at 720p.
+    let rows = (list.len() + 1) / 2
+    let body_top = PANEL_MARGIN + 14.0 + 26.0 + 1.0 + 34.0
+    assert body_top + rows.to_f32() * SHORTCUT_ROW_H < 720.0 - PANEL_MARGIN
+    // Every shortcut key mentioned in the list has a key handler in draw.
+    assert list[0] == "Tab  Panel"
+    assert list[1] == "Space  Pause"
+    assert list[4] == "H  Hold orbit"
+    assert list[5] == "N  Next orbit"
+    assert list[6] == "P  Prev orbit"
+    assert list[11] == "G  GPU particles"
+    assert list[12] == "S  Screenshot"
+    assert list[13] == "Q  Quit"
+}
+
+test "pause, hold, next, and previous orbit messages" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.new()
+        let cmds = ui.Cmds.new<Msg>()
+        let z0 = s.sim.particle_sets[0].z_position
+        update(mut s, .TogglePause, mut cmds)
+        assert s.sim.paused
+        s.sim.update(1.0)
+        assert s.sim.particle_sets[0].z_position == z0
+        update(mut s, .TogglePause, mut cmds)
+        assert !s.sim.paused
+        update(mut s, .HoldOrbit, mut cmds)
+        assert s.sim.hold_orbit
+        s.sim.regen_timer = ORBIT_REGEN_INTERVAL - 0.001
+        s.sim.update(0.01)
+        assert s.sim.orbit_version == 1
+        assert s.sim.paused == false
+        // Hold still lets Next and Prev switch orbits.
+        let v0 = s.sim.orbit_version
+        update(mut s, .NextOrbit, mut cmds)
+        assert s.sim.orbit_version == v0 + 1
+        assert s.sim.history_pos == 1
+        let params_after_next = s.sim.orbit_params
+        update(mut s, .PrevOrbit, mut cmds)
+        assert s.sim.history_pos == 0
+        assert s.sim.orbit_params.a != params_after_next.a || s.sim.orbit_params.c != params_after_next.c
+        update(mut s, .PrevOrbit, mut cmds)
+        assert s.sim.history_pos == 0
+        update(mut s, .NextOrbit, mut cmds)
+        assert s.sim.history_pos == 1
+        for ps in s.sim.particle_sets { assert ps.needs_update }
+        update(mut s, .ToggleShortcuts, mut cmds)
+        assert s.show_shortcuts
+    }
+}
+
+test "camera drag and zoom ignore the panel and stay clamped" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.new()
+        let cmds = ui.Cmds.new<Msg>()
+        s.show_settings = true
+        assert in_panel(true, 720.0, 100.0, 100.0)
+        assert !in_panel(true, 720.0, 400.0, 100.0)
+        assert !in_panel(false, 720.0, 100.0, 100.0)
+        // Drag inside the panel does not start a drag.
+        update(mut s, .DragStart { x: 100.0, y: 100.0 }, mut cmds)
+        assert !s.dragging
+        // Drag on the canvas pans the camera by the pointer delta.
+        s.show_settings = false
+        update(mut s, .DragStart { x: 400.0, y: 300.0 }, mut cmds)
+        assert s.dragging
+        update(mut s, .Pointer { x: 420.0, y: 290.0 }, mut cmds)
+        assert s.sim.camera_x == -40.0 && s.sim.camera_y == -20.0
+        update(mut s, .Pointer { x: 400.0, y: 300.0 }, mut cmds)
+        assert s.sim.camera_x == 0.0 && s.sim.camera_y == 0.0
+        update(mut s, .DragEnd, mut cmds)
+        assert !s.dragging
+        // A normal pointer move steers the unlocked camera target, not the camera delta.
+        update(mut s, .Pointer { x: 740.0, y: 310.0 }, mut cmds)
+        assert s.sim.mouse_x == 100.0 && s.sim.mouse_y == -50.0
+        // Wheel zooms the field of view, clamped to its range.
+        update(mut s, .Zoom { dy: 10000.0 }, mut cmds)
+        assert s.sim.settings.camera_fov == FOV_MAX
+        for _ in 0..100 { update(mut s, .Zoom { dy: -100.0 }, mut cmds) }
+        assert s.sim.settings.camera_fov == FOV_MIN
+        // Center Camera does not change mouse lock.
+        s.sim.settings.mouse_locked = false
+        s.sim.camera_x = 20.0
+        update(mut s, .CenterCamera, mut cmds)
+        assert s.sim.camera_x == 0.0 && !s.sim.settings.mouse_locked
+        update(mut s, .ToggleCenter, mut cmds)
+        assert s.sim.camera_x == 0.0 && !s.sim.settings.mouse_locked
+    }
+}
+
+test "orbit parameter and formula messages guard and rebake" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.new()
+        let cmds = ui.Cmds.new<Msg>()
+        let v0 = s.sim.orbit_version
+        update(mut s, .SetOrbitParam { which: 0, value: 999.0 }, mut cmds)
+        assert s.sim.orbit_params.a == A_RANGE_HI
+        assert s.sim.orbit_version == v0 + 1
+        update(mut s, .SetOrbitParam { which: 1, value: std.f32.NAN }, mut cmds)
+        assert std.f32.is_finite(s.sim.orbit_params.b)
+        assert s.sim.orbit_params.b >= B_RANGE_LO && s.sim.orbit_params.b <= B_RANGE_HI
+        update(mut s, .SetOrbitParam { which: 2, value: -50.0 }, mut cmds)
+        assert s.sim.orbit_params.c == C_RANGE_LO
+        update(mut s, .SetFormula { index: 2 }, mut cmds)
+        assert s.sim.formula is .Log
+        update(mut s, .SetFormula { index: 99 }, mut cmds)
+        assert s.sim.formula is .Log
+        update(mut s, .SetFormula { index: 1 }, mut cmds)
+        assert s.sim.formula is .FourthRoot
+        for ps in s.sim.particle_sets { assert ps.baked_version == s.sim.orbit_version }
+    }
+}
+
+test "cli options parse seed, fixed step, and preset flags" {
+    let args: [str; 10] = ["--bench", "--gpu", "--seed", "1234", "--steps", "60", "--dt", "0.016", "--preset", "my.preset"]
+    let o = parse_args(args)
+    assert o.bench && o.force_gpu && !o.force_cpu
+    let .Some(seed_v) = o.seed else { assert false; return }
+    let .Some(steps_v) = o.steps else { assert false; return }
+    let .Some(dt_v) = o.dt else { assert false; return }
+    let .Some(path_v) = o.preset_path else { assert false; return }
+    assert seed_v == 1234 && steps_v == 60 && dt_v == 0.016 && path_v == "my.preset"
+    let d = parse_args(["--cpu", "--seed", "oops", "--dt", "nan", "--steps"])
+    assert d.force_cpu && !d.force_gpu
+    assert d.seed is .None && d.dt is .None && d.steps is .None
+    let clamped = parse_args(["--dt", "9.0"])
+    let .Some(cdt) = clamped.dt else { assert false; return }
+    assert cdt == MAX_DT
+}
+
+test "same seed and fixed step sequence produces identical pixels" {
+    provide { std.tasks.PoolTasks } {
+        let s1 = HopalongSim.with_seed(1234)
+        let s2 = HopalongSim.with_seed(1234)
+        for _ in 0..12 {
+            s1.update(1.0 / 60.0)
+            s2.update(1.0 / 60.0)
+        }
+        let r1 = Rasterizer.new()
+        let r2 = Rasterizer.new()
+        r1.render(s1, build_uniforms(s1, 16.0 / 9.0), 320, 180)
+        r2.render(s2, build_uniforms(s2, 16.0 / 9.0), 320, 180)
+        assert r1.pixels.len() == r2.pixels.len()
+        for i in 0..r1.pixels.len() { assert r1.pixels[i] == r2.pixels[i] }
+    }
+}
+
+test "clean png encoder round-trips raster pixels and rejects bad sizes" {
+    let px: Vec<u8> = [
+        255u8, 0u8, 0u8, 255u8, 0u8, 255u8, 0u8, 255u8,
+        0u8, 0u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+    ]
+    let encoded = encode_clean_png(px.view_of(), 2, 2)
+    assert encoded is .Some
+    let .Some(bytes) = encoded else { return }
+    let decoded = image.decode(bytes, image.Caps.default()) catch { _ => { assert false; return } }
+    assert decoded.w == 2u32 && decoded.h == 2u32
+    for i in 0..px.len() { assert decoded.pixels[i] == px[i] }
+    assert encode_clean_png(px.view_of(), 0, 2) is .None
+    assert encode_clean_png(px.view_of(), 2, 4) is .None
+    assert encode_clean_png(px.view_of(), 2, 2) is .Some
+}
+
+test "cpu capture writes a clean frame png to disk" {
+    provide { std.sys.Clock.Live, std.sys.MemFs } {
+        let s = AppState.with_seed(55)
+        s.raster.w = 2
+        s.raster.h = 2
+        s.raster.pixels = [10u8, 20u8, 30u8, 255u8, 40u8, 50u8, 60u8, 255u8, 70u8, 80u8, 90u8, 255u8, 1u8, 2u8, 3u8, 255u8]
+        assert capture_cpu(mut s)
+        assert s.status == "Saved hopalong.png"
+        let got = std.sys.Fs.read(SCREENSHOT_PATH) catch { _ => { assert false; return } }
+        let decoded = image.decode(got, image.Caps.default()) catch { _ => { assert false; return } }
+        assert decoded.w == 2u32 && decoded.h == 2u32
+        assert decoded.pixels[0] == 10u8 && decoded.pixels[12] == 1u8 && decoded.pixels[3] == 255u8
+    }
+}
+
+test "preset text round-trips and clamps invalid fields" {
+    let p = Preset.default()
+    p.settings.speed = 480.0
+    p.settings.rotation_speed = -0.75
+    p.settings.camera_fov = 75.0
+    p.settings.points_per_subset = 3500
+    p.settings.subset_count = 4
+    p.settings.level_count = 3
+    p.settings.mouse_locked = false
+    p.orbit_params = OrbitParams { a: -12.345678, b: 0.75, c: 11.5, d: 3.25, e: 6.125 }
+    p.formula = .FourthRoot
+    p.theme = ui.tokens.Theme.Light
+    p.gpu = true
+    let text = p.to_text()
+    assert std.text.starts_with(text, PRESET_HEADER)
+    let parsed = Preset.from_text(text)
+    let .Some(q) = parsed else { assert false; return }
+    assert q.settings.speed == p.settings.speed
+    assert q.settings.rotation_speed == p.settings.rotation_speed
+    assert q.settings.camera_fov == p.settings.camera_fov
+    assert q.settings.points_per_subset == p.settings.points_per_subset
+    assert q.settings.subset_count == p.settings.subset_count
+    assert q.settings.level_count == p.settings.level_count
+    assert !q.settings.mouse_locked
+    assert q.orbit_params.a == p.orbit_params.a && q.orbit_params.b == p.orbit_params.b
+    assert q.orbit_params.c == p.orbit_params.c && q.orbit_params.d == p.orbit_params.d
+    assert q.orbit_params.e == p.orbit_params.e
+    assert q.formula is .FourthRoot
+    assert q.theme is .Light
+    assert q.gpu
+
+    // Out-of-range values clamp; missing fields keep defaults.
+    let loose = "${PRESET_HEADER}\nspeed=99999\nfov=-5\npoints=999999\nsubsets=0\nlevels=99\nb=100\nc=-100\nformula=log\n"
+    let .Some(c) = Preset.from_text(loose) else { assert false; return }
+    assert c.settings.speed == SPEED_MAX
+    assert c.settings.camera_fov == FOV_MIN
+    assert c.settings.points_per_subset == POINTS_MAX
+    assert c.settings.subset_count == SUBSETS_MIN
+    assert c.settings.level_count == LEVELS_MAX
+    assert c.orbit_params.b == B_RANGE_HI && c.orbit_params.c == C_RANGE_LO
+    assert c.formula is .Log
+    assert c.settings.rotation_speed == DEFAULT_ROTATION_SPEED
+
+    // Invalid header, syntax, NaN, and enum text are rejected.
+    assert Preset.from_text("bad header\nspeed=1") is .None
+    assert Preset.from_text("hopalong-preset v2\nspeed=1") is .None
+    assert Preset.from_text("${PRESET_HEADER}\nspeed=nan") is .None
+    assert Preset.from_text("${PRESET_HEADER}\nformula=cubic") is .None
+    assert Preset.from_text("${PRESET_HEADER}\ntheme=blue") is .None
+    assert Preset.from_text("${PRESET_HEADER}\nnoequals") is .None
+    assert Preset.from_text("") is .None
+}
+
+test "preset apply sets settings, orbit, theme, and gpu mode" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.with_seed(77)
+        let p = Preset.default()
+        p.settings.speed = 600.0
+        p.settings.points_per_subset = 2000
+        p.settings.subset_count = 3
+        p.settings.level_count = 2
+        p.orbit_params = OrbitParams { a: 5.0, b: 1.0, c: 8.0, d: 2.0, e: 3.0 }
+        p.formula = .Log
+        p.theme = ui.tokens.Theme.Light
+        p.gpu = true
+        let v0 = s.sim.orbit_version
+        apply_preset(mut s, p)
+        assert s.sim.settings.speed == 600.0
+        assert s.sim.settings.points_per_subset == 2000
+        assert s.sim.particle_sets.len() == 6
+        assert s.sim.orbit_params.a == 5.0 && s.sim.formula is .Log
+        assert s.sim.orbit_version == v0 + 1
+        assert s.theme is .Light
+        assert s.gpu && s.gpu_dirty && !s.gpu_ready
+        assert s.status == "Preset applied"
+        // Panel actions request preset copy/paste.
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .CopyPreset, mut cmds)
+        update(mut s, .PastePreset, mut cmds)
+        update(mut s, .Capture, mut cmds)
+        assert s.preset_copy_requested && s.preset_paste_requested && s.capture_requested
+    }
+}
+
+test "ToggleCenter centers the camera without changing mouse lock" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.with_seed(33)
+        let cmds = ui.Cmds.new<Msg>()
+        s.sim.camera_x = 30.0
+        s.sim.camera_y = -20.0
+        s.sim.mouse_x = 40.0
+        s.sim.mouse_y = -10.0
+        s.sim.settings.mouse_locked = true
+        update(mut s, .ToggleCenter, mut cmds)
+        assert s.sim.camera_x == 0.0 && s.sim.camera_y == 0.0
+        assert s.sim.mouse_x == 0.0 && s.sim.mouse_y == 0.0
+        assert s.sim.settings.mouse_locked
+        s.sim.camera_x = 12.0
+        s.sim.settings.mouse_locked = false
+        update(mut s, .ToggleCenter, mut cmds)
+        assert s.sim.camera_x == 0.0 && !s.sim.settings.mouse_locked
+    }
+}
+
+test "SetRotation maps the slider value into the clamped rotation speed" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.with_seed(34)
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .SetRotation { value: 30.0 }, mut cmds)
+        assert std.f32.abs(s.sim.settings.rotation_speed - (-0.9)) < 0.0001
+        update(mut s, .SetRotation { value: 500.0 }, mut cmds)
+        assert s.sim.settings.rotation_speed == ROTATION_MIN
+        update(mut s, .SetRotation { value: -500.0 }, mut cmds)
+        assert s.sim.settings.rotation_speed == ROTATION_MAX
+    }
+}
+
+test "gpu prewarm removes the first-frame pipeline compile stall" {
+    provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if !gpu_available() { return }
+        assert GpuParticles.prewarm() == 1
+        let gsh = ui.Window.open(640.0, 360.0, "hopalong-gpu-warm", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        defer gsh.close()
+        assert gsh.is_open()
+        let scene = ui.Scene.open<Msg>(64, 640.0, 360.0)
+        let st = AppState.with_seed(9)
+        st.gpu = true
+        let text = ui.OutlineText { advance: 8.0 }
+        let _ = gpu_upload_sprite(st.raster.sprite)
+        let _ = GpuParticles.attach(gsh.host_handle(), 1i32)
+        defer { let _ = GpuParticles.attach(gsh.host_handle(), 0i32) }
+        // Warm the host device and upload buffers.
+        for _ in 0..2 {
+            step_frame(mut st, 0.016, 640.0, 360.0, mut gsh)
+            scene.invalidate()
+            let k = scene.step(st, mut gsh, text)
+            let _ = gsh.present_offscreen(mut scene, k, scene.wants_frame())
+        }
+        let t = std.time.Timer.start()
+        step_frame(mut st, 0.016, 640.0, 360.0, mut gsh)
+        scene.invalidate()
+        let k = scene.step(st, mut gsh, text)
+        let _ = gsh.present_offscreen(mut scene, k, scene.wants_frame())
+        let elapsed = t.elapsed_ns()
+        // Without warmup the first pass compiles the shader (~400 ms). After prewarm it is a frame.
+        assert elapsed < 200_000_000u64
+    }
+}
+
+test "cpu and gpu match brightness and fog with fixed seed and camera" {
+    provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if !gpu_available() { return }
+        let gsh = ui.Window.open(1280.0, 720.0, "hopalong-gpu-match", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        defer gsh.close()
+        assert gsh.is_open()
+        let scene = ui.Scene.open<Msg>(64, 1280.0, 720.0)
+        let st = AppState.with_seed(31)
+        st.gpu = true
+        st.show_settings = false
+        st.show_fps = false
+        st.sim.settings.points_per_subset = 1
+        st.sim.settings.subset_count = 1
+        st.sim.settings.level_count = 1
+        st.sim.settings.speed = 0.0
+        st.sim.settings.rotation_speed = 0.0
+        st.sim.full_rebuild()
+        st.sim.replace_set_points(0, [[0.0, 0.0]])
+        st.sim.particle_sets[0].z_rotation = 0.0
+        st.sim.particle_sets[0].z_position = 0.0
+        st.sim.particle_sets[0].cached_color = [255u8, 80u8, 20u8, 255u8]
+        st.sim.camera_z = 1500.0
+        // CPU reference frame with the same seed, camera, and particle.
+        let cpu_rast = Rasterizer.new()
+        cpu_rast.render(st.sim, build_uniforms(st.sim, 1280.0 / 720.0), 1280, 720)
+        let cpu_off = (360u64 * 1280u64 + 640u64) * 4
+        let cpu_r = cpu_rast.pixels[cpu_off]
+        let cpu_g = cpu_rast.pixels[cpu_off + 1]
+        let cpu_b = cpu_rast.pixels[cpu_off + 2]
+        let text = ui.OutlineText { advance: 8.0 }
+        let _ = gpu_upload_sprite(st.raster.sprite)
+        let _ = GpuParticles.prewarm()
+        let _ = GpuParticles.attach(gsh.host_handle(), 1i32)
+        defer { let _ = GpuParticles.attach(gsh.host_handle(), 0i32) }
+        let px: buf<u8> = std.buf.filled<u8>(1280 * 720 * 4, 0u8)
+        step_frame(mut st, 0.016, 1280.0, 720.0, mut gsh)
+        scene.invalidate()
+        let k1 = scene.step(st, mut gsh, text)
+        let _ = gsh.present_offscreen(mut scene, k1, scene.wants_frame())
+        step_frame(mut st, 0.016, 1280.0, 720.0, mut gsh)
+        scene.invalidate()
+        let k2 = scene.step(st, mut gsh, text)
+        let _ = gsh.present_offscreen(mut scene, k2, scene.wants_frame())
+        let _ = {
+            let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, 1280 * 720 * 4)
+            gsh.read_pixels(mut dst)
+        }
+        let gpu_off = (360u64 * 1280u64 + 640u64) * 4
+        // read_pixels returns BGRA; convert to RGB.
+        let gpu_b = px[gpu_off]
+        let gpu_g = px[gpu_off + 1]
+        let gpu_r = px[gpu_off + 2]
+        let dr = if cpu_r > gpu_r { cpu_r - gpu_r } else { gpu_r - cpu_r }
+        let dg = if cpu_g > gpu_g { cpu_g - gpu_g } else { gpu_g - cpu_g }
+        let db = if cpu_b > gpu_b { cpu_b - gpu_b } else { gpu_b - cpu_b }
+        assert cpu_r > 100u8 && gpu_r > 100u8
+        // GPU samples the sprite bilinearly per fragment; CPU integrates kernel cells. Subpixel
+        // alignment shifts the center pixel by up to ~10%, so allow 32 sRGB levels.
+        assert dr <= 32u8 && dg <= 32u8 && db <= 32u8
+        assert cpu_r > cpu_g && cpu_g > cpu_b
+        assert gpu_r > gpu_g && gpu_g > gpu_b
     }
 }

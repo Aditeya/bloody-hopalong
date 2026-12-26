@@ -2,6 +2,8 @@ Package {
     name: "bloody_hopalong"
     version: "0.1.0"
     entry: "bloody_hopalong.main"
+    caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Scheduler]
+    test_caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Scheduler]
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.tokens", source: .Blood }
@@ -9,7 +11,7 @@ Package {
         Dep { name: "image", source: .Blood }
     ]
     ffi: Ffi {
-        symbols: ["hopalong_system_is_dark", "hopalong_gpu_attach", "hopalong_gpu_set_sprite", "hopalong_gpu_configure", "hopalong_gpu_set_points", "hopalong_gpu_frame"]
+        symbols: ["hopalong_system_is_dark", "hopalong_gpu_available", "hopalong_gpu_prewarm", "hopalong_gpu_attach", "hopalong_gpu_set_sprite", "hopalong_gpu_configure", "hopalong_gpu_set_points", "hopalong_gpu_frame"]
         macos: Link {
             c_sources: ["ffi/theme_mac.m", "ffi/gpu_mac.m"]
             c_flags: ["-fobjc-arc"]

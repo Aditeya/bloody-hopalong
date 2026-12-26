@@ -1,14 +1,31 @@
-/// Software particle rasterizer: additive galaxy-shaped splats into an RGBA8 frame that the
-/// UI draws as one image, a CPU-side twin of `particle.wgsl`.
+/// Software particle rasterizer: additive galaxy-shaped splats into linear light that is
+/// tone-mapped once per band into an RGBA8 frame that the UI draws as one image, a CPU-side
+/// twin of the GPU linear accumulation and shared tone curve.
 ///
 /// Two parallel phases per frame:
 /// 1. Workers project particle sets into flat splat records (one chunk per set).
-/// 2. Workers clear and splat horizontal frame bands from those records.
+/// 2. Workers clear and splat horizontal frame bands into a u16 fixed-point buffer, then
+///    tone-map and encode each band to sRGB.
 namespace bloody_hopalong
 
-priv const BAND_COUNT: u64 = 20
+/// Linear-light exposure shared with the GPU shader.
+pub const EXPOSURE: f32 = 1.5
+/// Fraction of frame height covered by one particle splat diameter target.
+pub const PARTICLE_SIZE_FRAC: f32 = 0.0025
+/// Fixed-point scale of the u16 linear accumulation buffer (10 fractional bits).
+pub const ACCUM_SCALE: u64 = 1024
+/// Particle colors closer than this after fog and exposure are culled in both renderers.
+pub const MIN_VISIBLE: f32 = 0.002
+/// Projection chunk size in particles (fixed so even a 1x1 scene uses many workers).
+pub const CHUNK_POINTS: u64 = 512
 
-/// One projected particle: center pixel and quantized RGB contribution (0..=8160).
+/// Shared output tone curve: linear light to display-linear [0, 1).
+pub fn tone_curve(c: f32) -> f32 {
+    let x = std.f32.max(c, 0.0)
+    x / (1.0 + x)
+}
+
+/// One projected particle: center pixel and linear RGB contribution before the kernel weight.
 @derive(Copy)
 pub struct Splat {
     x: i32 = 0
@@ -21,27 +38,62 @@ pub struct Splat {
 pub struct Rasterizer {
     pub w: u64
     pub h: u64
+    /// Optional band count override for benchmarks (0 = derive from worker count).
+    pub band_override: u64
     /// Opaque sRGB RGBA8 output, four bytes per pixel.
     pub pixels: Vec<u8>
     /// Particle sprite decoded from the embedded `galaxy.png`.
     pub sprite: Sprite
-    /// Per-set splat records: each set owns `max_points + 1` slots; slot 0 holds the count in `x`.
+    /// Projected splat records per fixed-size projection chunk; slot 0 holds the count.
     splats: Vec<Splat> = []
+    /// Splats bucketed by output band (a boundary splat is copied into each band it touches).
+    buckets: Vec<Splat> = []
+    /// Per-chunk per-band counts and scatter offsets.
+    band_counts: Vec<u32> = []
+    band_offsets: Vec<u32> = []
+    band_starts: Vec<u32> = []
+    band_totals: Vec<u32> = []
+    /// Fixed-point linear accumulation buffer, three u16 channels per pixel.
+    accum: Vec<u16> = []
+    /// Maps every u16 accumulation value (0..=65535) through tone_curve and sRGB encoding.
+    tone_lut: Vec<u8> = []
     /// Fog lookup over distance `i * 2` units (`exp(-density * dist)`).
     fog: [f32; 2048] = [0.0; 2048]
     fog_density: f32 = -1.0
 }
 
 pub fn Rasterizer.new() -> Rasterizer {
-    Rasterizer { w: 0, h: 0, pixels: [], sprite: Sprite.from_png(GALAXY_PNG) }
+    Rasterizer { w: 0, h: 0, band_override: 0, pixels: [], sprite: Sprite.from_png(GALAXY_PNG), tone_lut: build_tone_lut() }
+}
+
+/// Builds the 64K tone-map lookup once per rasterizer.
+pub fn build_tone_lut() -> Vec<u8> {
+    let lut = std.Vec.filled<u8>(65536, 0u8)
+    let scale = ACCUM_SCALE.to_f32()
+    for i in 0..65536u64 {
+        lut[i] = ui.linear_to_srgb_u8(tone_curve(i.to_f32() / scale))
+    }
+    lut
 }
 
 pub fn Rasterizer.ensure(mut r: Rasterizer, w: u64, h: u64) {
     if r.w == w && r.h == h { return }
     r.w = w
     r.h = h
-    r.pixels = Vec.with_capacity<u8>(w * h * 4)
-    for _ in 0..(w * h * 4) { r.pixels.push(0) }
+    r.pixels = std.Vec.zeroed_u8(w * h * 4)
+}
+
+/// Splat radius (rx, ry) in device pixels for a buffer size. The height sets the base radius
+/// (25 taps at 1440p); ultrawide frames widen rx to follow the GPU billboard in physical pixels.
+pub fn splat_radius(buf_w: u64, buf_h: u64) -> (u64, u64) {
+    let ry = std.num.max<u64>(1, std.f32.round(buf_h.to_f32() * PARTICLE_SIZE_FRAC * 0.5).to_u64())
+    let wide_base = buf_h.to_f32() * (16.0 / 9.0)
+    let extra = if buf_w.to_f32() > wide_base {
+        std.f32.round((buf_w.to_f32() - wide_base) * PARTICLE_SIZE_FRAC * 0.5).to_u64()
+    } else {
+        0
+    }
+    (ry + extra, ry)
 }
 
 /// Projects and splats every particle into the `buf_w` x `buf_h` RGBA8 pixel buffer.
@@ -77,151 +129,237 @@ pub fn Rasterizer.render(mut r: Rasterizer, sim: HopalongSim, uniforms: Uniforms
     let cam_z = uniforms.camera_pos.z
     let max_points = uniforms.points_per_subplot.to_u64()
     let num_sets = sim.particle_sets.len()
-    let slot_len = max_points + 1
 
-    let need = num_sets * slot_len
+    let (rx, ry) = splat_radius(rw, rh)
+    let rx_i = rx.to_i64()
+    let ry_i = ry.to_i64()
+
+    let chunks_per_set = if max_points == 0 { 0u64 } else { (max_points + CHUNK_POINTS - 1) / CHUNK_POINTS }
+    let slot_len = CHUNK_POINTS + 1
+    let total_chunks = num_sets * chunks_per_set
+    let need = total_chunks * slot_len
     if r.splats.len() < need {
-        r.splats = Vec.with_capacity<Splat>(need)
-        for _ in 0..need { r.splats.push(Splat {}) }
+        r.splats = std.Vec.filled<Splat>(need, Splat {})
     }
 
     let rw_i = rw.to_i64()
     let rh_i = rh.to_i64()
     let rw_f = rw.to_f32()
     let rh_f = rh.to_f32()
-    // ── Phase 1: project every particle set into its own splat slots ──
+    // ── Phase 1: project fixed-size chunks of particles in parallel ──
     let slots: [Splat] = r.splats.slice_mut(0, need)
-    std.tasks.par_for_chunks_mut(mut slots, slot_len, |si, mut chunk| {
-        let (sin_r, cos_r) = std.f32.sin_cos(sim.particle_sets[si].z_rotation)
-        let z = sim.particle_sets[si].z_position
-        let c = sim.particle_sets[si].cached_color
-        let peak_r = peak_byte(c[0])
-        let peak_g = peak_byte(c[1])
-        let peak_b = peak_byte(c[2])
-        let sin_term_x = -m00 * sin_r + m10 * cos_r
-        let cos_term_x = m00 * cos_r + m10 * sin_r
-        let sin_term_y = -m01 * sin_r + m11 * cos_r
-        let cos_term_y = m01 * cos_r + m11 * sin_r
-        let sin_term_w = -m03 * sin_r + m13 * cos_r
-        let cos_term_w = m03 * cos_r + m13 * sin_r
-        let kx = m20 * z + m30
-        let ky = m21 * z + m31
-        let kclip = m23 * z + m33
-        let dz = z - cam_z
-        let points = sim.particle_sets[si].points
-        let n = std.num.min<u64>(points.len(), max_points)
+    std.tasks.par_for_chunks_mut(mut slots, slot_len, |ci, mut chunk| {
+        let si = ci / chunks_per_set
+        let part = ci % chunks_per_set
+        let start = part * CHUNK_POINTS
+        let set_state = sim.particle_sets[si]
+        let has_snapshot = set_state.baked_slot < sim.baked_orbits.len()
+            && set_state.subset_index < sim.baked_orbits[set_state.baked_slot].subsets.len()
+        let pts_all = if has_snapshot {
+            sim.baked_orbits[set_state.baked_slot].subsets[set_state.subset_index].view_of()
+        } else {
+            sim.orbit_subsets[0].view_of()
+        }
+        let n_total = std.num.min<u64>(pts_all.len(), max_points)
         let count: u64 = 0
-        for pi in 0..n {
-            let pt = points[pi]
-            let px = pt[0]
-            let py = pt[1]
-            let clip_w = cos_term_w * px + sin_term_w * py + kclip
-            if clip_w <= 0.0001 { continue }
-            let clip_x = cos_term_x * px + sin_term_x * py + kx
-            let clip_y = cos_term_y * px + sin_term_y * py + ky
-            let inv_w = 1.0 / clip_w
-            let ndc_x = clip_x * inv_w
-            let ndc_y = clip_y * inv_w
-            if ndc_x < -1.02 || ndc_x > 1.02 || ndc_y < -1.02 || ndc_y > 1.02 { continue }
-            let cx = std.f32.round((ndc_x * 0.5 + 0.5) * rw_f).to_i64()
-            let cy = std.f32.round((0.5 - ndc_y * 0.5) * rh_f).to_i64()
-            if cx < 1 || cx >= rw_i - 1 || cy < 1 || cy >= rh_i - 1 { continue }
-            let rx = px * cos_r - py * sin_r
-            let ry = px * sin_r + py * cos_r
-            let ex = rx - cam_x
-            let ey = ry - cam_y
-            let dist = std.f32.sqrt(ex * ex + ey * ey + dz * dz)
-            let fi = std.num.min<u64>((dist * 0.5).to_u64(), 2047)
-            let intensity = ui.clamp01(fog_lut[fi] * 1.5)
-            if intensity <= 0.002 { continue }
-            chunk[count + 1] = Splat {
-                x: cx.to_i32()
-                y: cy.to_i32()
-                r: (peak_r.to_f32() * intensity * 32.0).to_u32()
-                g: (peak_g.to_f32() * intensity * 32.0).to_u32()
-                b: (peak_b.to_f32() * intensity * 32.0).to_u32()
+        if start < n_total {
+            let end = std.num.min<u64>(start + CHUNK_POINTS, n_total)
+            let (sin_r, cos_r) = std.f32.sin_cos(sim.particle_sets[si].z_rotation)
+            let z = sim.particle_sets[si].z_position
+            let c = sim.particle_sets[si].cached_color
+            let lin_r = ui.srgb_u8_to_linear(c[0]) * EXPOSURE * ACCUM_SCALE.to_f32()
+            let lin_g = ui.srgb_u8_to_linear(c[1]) * EXPOSURE * ACCUM_SCALE.to_f32()
+            let lin_b = ui.srgb_u8_to_linear(c[2]) * EXPOSURE * ACCUM_SCALE.to_f32()
+            let sin_term_x = -m00 * sin_r + m10 * cos_r
+            let cos_term_x = m00 * cos_r + m10 * sin_r
+            let sin_term_y = -m01 * sin_r + m11 * cos_r
+            let cos_term_y = m01 * cos_r + m11 * sin_r
+            let sin_term_w = -m03 * sin_r + m13 * cos_r
+            let cos_term_w = m03 * cos_r + m13 * sin_r
+            let kx = m20 * z + m30
+            let ky = m21 * z + m31
+            let kclip = m23 * z + m33
+            let dz = z - cam_z
+            for pi in start..end {
+                let pt = pts_all[pi]
+                let px = pt[0]
+                let py = pt[1]
+                let clip_w = cos_term_w * px + sin_term_w * py + kclip
+                if clip_w <= 0.0001 { continue }
+                let clip_x = cos_term_x * px + sin_term_x * py + kx
+                let clip_y = cos_term_y * px + sin_term_y * py + ky
+                let inv_w = 1.0 / clip_w
+                let ndc_x = clip_x * inv_w
+                let ndc_y = clip_y * inv_w
+                if ndc_x < -1.02 || ndc_x > 1.02 || ndc_y < -1.02 || ndc_y > 1.02 { continue }
+                let cx = std.f32.round((ndc_x * 0.5 + 0.5) * rw_f).to_i64()
+                let cy = std.f32.round((0.5 - ndc_y * 0.5) * rh_f).to_i64()
+                if cx < rx_i || cx >= rw_i - rx_i || cy < ry_i || cy >= rh_i - ry_i { continue }
+                let rxr = px * cos_r - py * sin_r
+                let ryr = px * sin_r + py * cos_r
+                let ex = rxr - cam_x
+                let ey = ryr - cam_y
+                let dist = std.f32.sqrt(ex * ex + ey * ey + dz * dz)
+                let fi = std.num.min<u64>((dist * 0.5).to_u64(), 2047)
+                let fog = fog_lut[fi]
+                if fog * EXPOSURE < MIN_VISIBLE { continue }
+                chunk[count + 1] = Splat {
+                    x: cx.to_i32()
+                    y: cy.to_i32()
+                    r: std.f32.round(lin_r * fog).to_u32()
+                    g: std.f32.round(lin_g * fog).to_u32()
+                    b: std.f32.round(lin_b * fog).to_u32()
+                }
+                count += 1
             }
-            count += 1
         }
         chunk[0] = Splat { x: count.to_i32() }
     })
+    let slots_r: [Splat] = r.splats.slice(0, need)
 
-    // 3x3 splat weights sampled from the galaxy sprite at the billboard footprint.
-    let kernel = r.sprite.kernel9(rw_f, rh_f)
-    let kw: [u32; 9] = [
-        quant_weight(kernel[0]), quant_weight(kernel[1]), quant_weight(kernel[2]),
-        quant_weight(kernel[3]), quant_weight(kernel[4]), quant_weight(kernel[5]),
-        quant_weight(kernel[6]), quant_weight(kernel[7]), quant_weight(kernel[8]),
-    ]
-    let rows_per_band = (rh + BAND_COUNT - 1) / BAND_COUNT
-    let row_bytes = rw * 4
-    let chunk_len = rows_per_band * row_bytes
-    let clear16 = std.simd.u8x16.from_array([
-        0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8,
-        0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8,
-    ])
+    // Rectangular kernel sampled from the galaxy sprite at the billboard footprint.
+    let kernel = r.sprite.kernel_weights(rw_f, rh_f, rx, ry)
+    let kw = std.Vec.filled<u32>(kernel.len(), 0u32)
+    for i in 0..kernel.len() { kw[i] = quant_weight(kernel[i]) }
+    let cols = (rx * 2 + 1).to_i64()
 
-    // ── Phase 2: clear and splat horizontal bands in parallel ──
-    let slots_r: [Splat] = r.splats.view_of()
-    let pix: [u8] = r.pixels.slice_mut(0, total * 4)
-    std.tasks.par_for_chunks_mut(mut pix, chunk_len, |bi, mut chunk| {
+    let workers = std.tasks.Tasks.width()
+    let band_count = if r.band_override > 0 { r.band_override } else { std.num.max<u64>(1, workers * 2) }
+    let rows_per_band = (rh + band_count - 1) / band_count
+    let eff_bands = (rh + rows_per_band - 1) / rows_per_band
+    let rows_per_band_i = rows_per_band.to_i64()
+
+    // Count splats per (chunk, band) for every band the splat's vertical extent touches.
+    let table_len = total_chunks * eff_bands
+    if r.band_counts.len() != table_len {
+        r.band_counts = std.Vec.filled<u32>(table_len, 0u32)
+        r.band_offsets = std.Vec.filled<u32>(table_len, 0u32)
+    } else {
+        for i in 0..table_len { r.band_counts[i] = 0u32 }
+    }
+    if r.band_starts.len() != eff_bands {
+        r.band_starts = std.Vec.filled<u32>(eff_bands, 0u32)
+        r.band_totals = std.Vec.filled<u32>(eff_bands, 0u32)
+    }
+    for ci in 0..total_chunks {
+        let base = ci * slot_len
+        let count = slots_r[base].x.to_u64()
+        for j in 0..count {
+            let cy = slots_r[base + 1 + j].y.to_i64()
+            let blo = std.num.max<i64>((cy - ry_i) / rows_per_band_i, 0i64)
+            let bhi = std.num.min<i64>((cy + ry_i) / rows_per_band_i, (eff_bands - 1).to_i64())
+            for b in blo..=bhi {
+                let idx = ci * eff_bands + b.to_u64()
+                r.band_counts[idx] += 1u32
+            }
+        }
+    }
+    // Prefix sums: each (chunk, band) gets a disjoint slice of the bucket array.
+    let global: u32 = 0
+    for b in 0..eff_bands {
+        r.band_starts[b] = global
+        let band_sum: u32 = 0
+        for ci in 0..total_chunks {
+            let idx = ci * eff_bands + b
+            r.band_offsets[idx] = global + band_sum
+            band_sum += r.band_counts[idx]
+        }
+        r.band_totals[b] = band_sum
+        global += band_sum
+    }
+    let total_bucket = global.to_u64()
+    if r.buckets.len() < total_bucket {
+        r.buckets = std.Vec.filled<Splat>(total_bucket, Splat {})
+    }
+    for ci in 0..total_chunks {
+        let base = ci * slot_len
+        let count = slots_r[base].x.to_u64()
+        for j in 0..count {
+            let sp = slots_r[base + 1 + j]
+            let cy = sp.y.to_i64()
+            let blo = std.num.max<i64>((cy - ry_i) / rows_per_band_i, 0i64)
+            let bhi = std.num.min<i64>((cy + ry_i) / rows_per_band_i, (eff_bands - 1).to_i64())
+            for b in blo..=bhi {
+                let idx = ci * eff_bands + b.to_u64()
+                let pos = r.band_offsets[idx]
+                r.band_offsets[idx] = pos + 1u32
+                r.buckets[pos.to_u64()] = sp
+            }
+        }
+    }
+
+    let acc_band_len = rows_per_band * rw * 3
+    let acc_total = eff_bands * acc_band_len
+    if r.accum.len() < acc_total {
+        r.accum = std.Vec.filled<u16>(acc_total, 0u16)
+    }
+
+    // ── Phase 2a: clear and splat each band from its own bucket slice ──
+    let kw_r: [u32] = kw.view_of()
+    let bucket_r: [Splat] = r.buckets.view_of()
+    let starts_r: [u32] = r.band_starts.view_of()
+    let totals_r: [u32] = r.band_totals.view_of()
+    let accs: [u16] = r.accum.slice_mut(0, acc_total)
+    std.tasks.par_for_chunks_mut(mut accs, acc_band_len, |bi, mut acc| {
+        let zero16 = std.simd.u16x16.splat(0u16)
+        let octs = acc.len() / 16
+        for o in 0..octs { std.simd.u16x16.store_slice(zero16, mut acc, o * 16) }
+        for i in (octs * 16)..acc.len() { acc[i] = 0u16 }
         let r0 = (bi * rows_per_band).to_i64()
-        let rows = chunk.len() / row_bytes
+        let rows = acc.len() / (rw * 3)
         let r1 = r0 + rows.to_i64()
-        let quads = chunk.len() / 16
-        for q in 0..quads {
-            std.simd.u8x16.store(clear16, mut chunk, q * 16)
-        }
-        for t in (quads * 16)..chunk.len() {
-            chunk[t] = if t % 4 == 3 { 255u8 } else { 0u8 }
-        }
-        for si in 0..num_sets {
-            let base = si * slot_len
-            let count = slots_r[base].x.to_u64()
-            for j in 0..count {
-                let sp = slots_r[base + 1 + j]
-                let cy = sp.y.to_i64()
-                if cy < r0 - 1i64 || cy >= r1 + 1i64 { continue }
-                let xu = sp.x.to_u64()
-                let yl = cy - 1i64
-                let yh = cy + 1i64
-                let lo = if yl < r0 { r0 } else { yl }
-                let hi = if yh >= r1 { r1 - 1i64 } else { yh }
-                for yy in lo..=hi {
-                    let row_off = (yy - r0).to_u64() * row_bytes
-                    let dy = yy - cy
-                    let ki = ((dy + 1i64) * 3i64).to_u64()
-                    splat_row(mut chunk, row_off, xu, sp.r, sp.g, sp.b, kw[ki], kw[ki + 1], kw[ki + 2])
+        let start = starts_r[bi].to_u64()
+        let count = totals_r[bi].to_u64()
+        for j in 0..count {
+            let sp = bucket_r[start + j]
+            let cy = sp.y.to_i64()
+            let yl = std.num.max<i64>(cy - ry_i, r0)
+            let yh = std.num.min<i64>(cy + ry_i, r1 - 1i64)
+            for yy in yl..=yh {
+                let row_off = (yy - r0).to_u64() * rw * 3
+                let dy = yy - cy
+                let wrow = ((dy + ry_i) * cols).to_u64()
+                for k in 0..(rx * 2 + 1) {
+                    let wq = kw_r[wrow + k]
+                    if wq == 0u32 { continue }
+                    let xx = (sp.x.to_i64() - rx_i + k.to_i64()).to_u64()
+                    acc_add(mut acc, row_off + xx * 3, (sp.r * wq) >> 8, (sp.g * wq) >> 8, (sp.b * wq) >> 8)
                 }
             }
         }
     })
+
+    // ── Phase 2b: tone-map and encode each band once to sRGB RGBA8 ──
+    let acc_r: [u16] = r.accum.view_of()
+    let lut_r: [u8] = r.tone_lut.view_of()
+    let pix: [u8] = r.pixels.slice_mut(0, total * 4)
+    let pix_band_len = rows_per_band * rw * 4
+    std.tasks.par_for_chunks_mut(mut pix, pix_band_len, |bi, mut chunk| {
+        let rows = chunk.len() / (rw * 4)
+        let acc_base = bi * rows_per_band * rw * 3
+        let npix = rows * rw
+        for p in 0..npix {
+            let ai = acc_base + p * 3
+            let po = p * 4
+            chunk[po] = lut_r[acc_r[ai].to_u64()]
+            chunk[po + 1] = lut_r[acc_r[ai + 1].to_u64()]
+            chunk[po + 2] = lut_r[acc_r[ai + 2].to_u64()]
+            chunk[po + 3] = 255u8
+        }
+    })
 }
 
-/// Quantizes a kernel weight to 0..=32 (5 fractional bits).
+/// Quantizes a kernel weight to 0..=256 (8 fractional bits).
 priv fn quant_weight(w: f32) -> u32 {
-    std.f32.round(std.f32.clamp(w, 0.0, 1.0) * 32.0).to_u32()
-}
-
-/// Single-particle peak byte: sRGB encode of `lin / (1 + lin)` for an 8-bit sRGB channel.
-priv fn peak_byte(c: u8) -> u8 {
-    let lin = ui.srgb_u8_to_linear(c)
-    ui.linear_to_srgb_u8(lin / (1.0 + lin))
+    std.f32.round(std.f32.clamp(w, 0.0, 1.0) * 256.0).to_u32()
 }
 
 @inline(always)
-priv fn splat_row(mut pix: [u8], row: u64, x: u64, qr: u32, qg: u32, qb: u32, w0: u32, w1: u32, w2: u32) {
-    badd(mut pix, row + (x - 1) * 4, (qr * w0) >> 10, (qg * w0) >> 10, (qb * w0) >> 10)
-    badd(mut pix, row + x * 4, (qr * w1) >> 10, (qg * w1) >> 10, (qb * w1) >> 10)
-    badd(mut pix, row + (x + 1) * 4, (qr * w2) >> 10, (qg * w2) >> 10, (qb * w2) >> 10)
-}
-
-@inline(always)
-priv fn badd(mut pix: [u8], off: u64, ar: u32, ag: u32, ab: u32) {
-    let vr = pix[off].to_u32() + ar
-    let vg = pix[off + 1].to_u32() + ag
-    let vb = pix[off + 2].to_u32() + ab
-    pix[off] = if vr > 255 { 255u8 } else { vr.to_u8() }
-    pix[off + 1] = if vg > 255 { 255u8 } else { vg.to_u8() }
-    pix[off + 2] = if vb > 255 { 255u8 } else { vb.to_u8() }
+priv fn acc_add(mut acc: [u16], idx: u64, dr: u32, dg: u32, db: u32) {
+    let vr = acc[idx].to_u32() + dr
+    let vg = acc[idx + 1].to_u32() + dg
+    let vb = acc[idx + 2].to_u32() + db
+    acc[idx] = if vr > 65535u32 { 65535u16 } else { vr.to_u16() }
+    acc[idx + 1] = if vg > 65535u32 { 65535u16 } else { vg.to_u16() }
+    acc[idx + 2] = if vb > 65535u32 { 65535u16 } else { vb.to_u16() }
 }

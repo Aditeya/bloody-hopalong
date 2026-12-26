@@ -7,3 +7,8 @@
 *.o
 *.obj
 /bloody_hopalong
+out.png
+hopalong.png
+*.preset
+.DS_Store
+*.dSYM/

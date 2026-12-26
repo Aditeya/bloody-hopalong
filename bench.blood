@@ -7,14 +7,14 @@ priv const H: f32 = 720.0
 priv const PIX_W: u64 = 2560
 priv const PIX_H: u64 = 1440
 priv const FRAME_BYTES: u64 = PIX_W * PIX_H * 4
-priv const BASELINE_MS: f32 = 13.4
-priv const SAMPLES: u64 = 41
+priv const REFERENCE_MS: f32 = 13.4
+priv const SAMPLES: u64 = 101
+priv const SWEEP_SAMPLES: u64 = 31
+priv const WARMUP: u64 = 8
 
-
-
-priv fn median(mut xs: Vec<u64>) -> u64 {
-    xs.sort()
-    xs[xs.len() / 2]
+priv fn percentile(sorted: [u64], p: u64) -> u64 {
+    let idx = ((sorted.len() - 1) * p) / 100
+    sorted[idx]
 }
 
 priv fn min_of(xs: [u64]) -> u64 {
@@ -25,34 +25,42 @@ priv fn min_of(xs: [u64]) -> u64 {
     m
 }
 
-priv fn make_state(seed: u64, empty: bool) -> bloody_hopalong.AppState {
-    let sim = bloody_hopalong.HopalongSim.with_seed(seed)
-    if empty { sim.particle_sets.clear() }
-    bloody_hopalong.AppState {
-        sim
-        show_settings: false
-        show_fps: false
-        vp_w: W
-        vp_h: H
-        raster: bloody_hopalong.Rasterizer.new()
-        image: ui.ImageId.none()
-        fps_window: bloody_hopalong.FpsWindow {}
-        theme: ui.tokens.Theme.Dark
-        fps_shown: 0
-        gpu: false
-        gpu_points: []
-        gpu_meta: []
-        gpu_baked: []
-        gpu_cfg_ok: false
-        gpu_cfg_sets: 0
-        gpu_cfg_pps: 0
-        gpu_ready: false
-        gpu_dirty: false
-        pending_points: 0
-        pending_subsets: 0
-        pending_levels: 0
-        pending_frames: 0
+priv fn print_stats(label: str, mut xs: Vec<u64>) needs { std.sys.Stdio } {
+    xs.sort()
+    std.sys.Stdio.eprintln("  ${label}: p50=${percentile(xs.view_of(), 50)} us  p95=${percentile(xs.view_of(), 95)} us  p99=${percentile(xs.view_of(), 99)} us  min=${min_of(xs.view_of())} us")
+}
+
+priv fn make_state(seed: u64, points: u64, subsets: u64, levels: u64, gpu: bool) -> bloody_hopalong.AppState {
+    let st = bloody_hopalong.AppState.with_seed(seed)
+    st.vp_w = W
+    st.vp_h = H
+    st.gpu = gpu
+    if points != bloody_hopalong.DEFAULT_POINTS_SUBSET || subsets != bloody_hopalong.DEFAULT_SUBSETS || levels != bloody_hopalong.DEFAULT_LEVELS {
+        st.sim.settings.points_per_subset = points
+        st.sim.settings.subset_count = subsets
+        st.sim.settings.level_count = levels
+        st.sim.full_rebuild()
     }
+    st
+}
+
+priv fn frame_once(mut st: bloody_hopalong.AppState, mut sh: ui.Window, mut scene: ui.Scene<bloody_hopalong.Msg>, text: ui.OutlineText) needs { ui.WindowHost, std.tasks.Tasks, bloody_hopalong.GpuParticles } {
+    bloody_hopalong.step_frame(mut st, 0.016, W, H, mut sh)
+    let kind = scene.step(st, mut sh, text)
+    let pk = if kind is ui.engine.FrameKind.Idle { ui.engine.FrameKind.Paint } else { kind }
+    let _ = sh.present(mut scene, pk, true)
+}
+
+/// Warms a scene and returns the microsecond times of `SAMPLES` full frames.
+priv fn timed_frames(mut st: bloody_hopalong.AppState, mut sh: ui.Window, mut scene: ui.Scene<bloody_hopalong.Msg>, text: ui.OutlineText, samples: u64) -> Vec<u64> needs { ui.WindowHost, std.tasks.Tasks, bloody_hopalong.GpuParticles, std.sys.Clock } {
+    for _ in 0..WARMUP { frame_once(mut st, mut sh, mut scene, text) }
+    let out = Vec.with_capacity<u64>(samples)
+    for _ in 0..samples {
+        let t = std.time.Timer.start()
+        frame_once(mut st, mut sh, mut scene, text)
+        out.push(t.elapsed_ns() / 1000)
+    }
+    out
 }
 
 pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost, std.tasks.Tasks, bloody_hopalong.GpuParticles } {
@@ -60,140 +68,150 @@ pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost, std.task
     let gsh = ui.Window.open(W, H, "hopalong-bench", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
     if !gsh.is_open() { return 2u8 }
     defer gsh.close()
-    let scene = ui.Scene.open<bloody_hopalong.Msg>(64, W, H)
-    let st = make_state(42, false)
     let text = ui.OutlineText { advance: 8.0 }
-    let u = bloody_hopalong.build_uniforms(st.sim, W / H)
 
-    // Warm up the pool, the texture ring, and the scene encoder.
-    for _ in 0..4 {
-        bloody_hopalong.step_frame(mut st, 0.016, W, H, mut gsh)
-    }
-    let k0 = scene.step(st, mut gsh, text)
-    let _ = gsh.present(mut scene, k0, true)
+    std.sys.Stdio.eprintln("bloody-hopalong frame pipeline benchmark (2560 x 1440 RGBA8, default 196,000 particles)")
+    std.sys.Stdio.eprintln("workers: ${tasks}   main samples: ${SAMPLES} warmed frames   times in microseconds")
 
     // 1. Renderer only: project + splat 196,000 particles at device resolution.
-    let render_samples: Vec<u64> = []
+    let st = make_state(42, bloody_hopalong.DEFAULT_POINTS_SUBSET, bloody_hopalong.DEFAULT_SUBSETS, bloody_hopalong.DEFAULT_LEVELS, false)
+    let r = bloody_hopalong.Rasterizer.new()
+    let u0 = bloody_hopalong.build_uniforms(st.sim, W / H)
+    r.render(st.sim, u0, PIX_W, PIX_H)
+    let render_samples = Vec.with_capacity<u64>(SAMPLES)
     for _ in 0..SAMPLES {
+        let u = bloody_hopalong.build_uniforms(st.sim, W / H)
         let t = std.time.Timer.start()
-        st.raster.render(st.sim, u, PIX_W, PIX_H)
+        r.render(st.sim, u, PIX_W, PIX_H)
         render_samples.push(t.elapsed_ns() / 1000)
     }
+    print_stats("render (project + splat)", mut render_samples)
 
-    // 2. Clear only: the same renderer with zero particle sets.
+    // 2. Clear only: the same renderer with zero particle sets (accumulate clear + tone map).
     let clear_r = bloody_hopalong.Rasterizer.new()
     let empty_sim = bloody_hopalong.HopalongSim.with_seed(42)
     empty_sim.particle_sets.clear()
-    clear_r.render(empty_sim, u, PIX_W, PIX_H)
-    let clear_samples: Vec<u64> = []
+    let uc = bloody_hopalong.build_uniforms(empty_sim, W / H)
+    clear_r.render(empty_sim, uc, PIX_W, PIX_H)
+    let clear_samples = Vec.with_capacity<u64>(SAMPLES)
     for _ in 0..SAMPLES {
+        let u = bloody_hopalong.build_uniforms(empty_sim, W / H)
         let t = std.time.Timer.start()
         clear_r.render(empty_sim, u, PIX_W, PIX_H)
         clear_samples.push(t.elapsed_ns() / 1000)
     }
+    print_stats("clear + tone map (0 particles)", mut clear_samples)
 
-    // 3. Texture upload only (replace_image of the full 2560 x 1440 frame).
-    let upload_samples: Vec<u64> = []
+    // 3. Band-count sweep for the CPU renderer at default particles.
+    for bands in [10u64, 20u64, 40u64] {
+        r.band_override = bands
+        let _ = bloody_hopalong.build_uniforms(st.sim, W / H)
+        r.render(st.sim, bloody_hopalong.build_uniforms(st.sim, W / H), PIX_W, PIX_H)
+        let bs = Vec.with_capacity<u64>(SWEEP_SAMPLES)
+        for _ in 0..SWEEP_SAMPLES {
+            let uu = bloody_hopalong.build_uniforms(st.sim, W / H)
+            let t = std.time.Timer.start()
+            r.render(st.sim, uu, PIX_W, PIX_H)
+            bs.push(t.elapsed_ns() / 1000)
+        }
+        bs.sort()
+        std.sys.Stdio.eprintln("  cpu band sweep (196k, ${bands} bands): p50=${percentile(bs.view_of(), 50)} us  p95=${percentile(bs.view_of(), 95)} us")
+    }
+    r.band_override = 0
+
+    // 4. Full CPU frames: upload + scene step + present, as the app loop runs them.
+    let scene = ui.Scene.open<bloody_hopalong.Msg>(64, W, H)
+    let cpu_st = make_state(42, bloody_hopalong.DEFAULT_POINTS_SUBSET, bloody_hopalong.DEFAULT_SUBSETS, bloody_hopalong.DEFAULT_LEVELS, false)
+    let frame_samples = timed_frames(mut cpu_st, mut gsh, mut scene, text, SAMPLES)
+    let cpu_sorted = frame_samples.clone()
+    let cpu_p50: u64 = 0
+    {
+        let tmp = frame_samples.clone()
+        tmp.sort()
+        cpu_p50 = percentile(tmp.view_of(), 50)
+    }
+    print_stats("cpu full frame (196k: upload + present)", mut frame_samples)
+
+    // 5. Architecture floor: full frame with zero particles.
+    let floor_st = make_state(42, bloody_hopalong.DEFAULT_POINTS_SUBSET, bloody_hopalong.DEFAULT_SUBSETS, bloody_hopalong.DEFAULT_LEVELS, false)
+    floor_st.sim.particle_sets.clear()
+    let floor_scene = ui.Scene.open<bloody_hopalong.Msg>(64, W, H)
+    let floor_samples = timed_frames(mut floor_st, mut gsh, mut floor_scene, text, SAMPLES)
+    print_stats("cpu floor frame (0 particles)", mut floor_samples)
+
+    // 6. Upload and present stages separately.
+    let upload_samples = Vec.with_capacity<u64>(SAMPLES)
     for _ in 0..SAMPLES {
         let t = std.time.Timer.start()
-        st.image = gsh.replace_image(st.image, st.raster.pixels.view_of(), st.raster.w, st.raster.h)
+        cpu_st.image = gsh.replace_image(cpu_st.image, cpu_st.raster.pixels.view_of(), cpu_st.raster.w, cpu_st.raster.h)
         upload_samples.push(t.elapsed_ns() / 1000)
     }
-
-    // 4. Host present only (UI frame: image + settings chrome when visible).
-    let present_samples: Vec<u64> = []
+    print_stats("upload (replace_image)", mut upload_samples)
+    let present_samples = Vec.with_capacity<u64>(SAMPLES)
     for _ in 0..SAMPLES {
         let t = std.time.Timer.start()
         let _ = gsh.present(mut scene, ui.engine.FrameKind.Paint, true)
         present_samples.push(t.elapsed_ns() / 1000)
     }
+    print_stats("present (UI frame)", mut present_samples)
 
-    // 5. Full frame: render + upload + step + present, as the app loop runs it.
-    let frame_samples: Vec<u64> = []
-    for _ in 0..SAMPLES {
-        let t = std.time.Timer.start()
-        bloody_hopalong.step_frame(mut st, 0.016, W, H, mut gsh)
-        let kind = scene.step(st, mut gsh, text)
-        let pk = if kind is ui.engine.FrameKind.Idle { ui.engine.FrameKind.Paint } else { kind }
-        let _ = gsh.present(mut scene, pk, true)
-        frame_samples.push(t.elapsed_ns() / 1000)
-    }
+    let cpu_ms = cpu_p50.to_f32() / 1000.0
+    std.sys.Stdio.eprintln("same-run CPU baseline: full frame p50 = ${cpu_p50} us (${REFERENCE_MS / cpu_ms}x vs ${REFERENCE_MS} ms historical reference)")
 
-    // 6. Architecture floor: the full frame with zero particles (clear + upload + present).
-    let floor_st = make_state(42, true)
-    let floor_scene = ui.Scene.open<bloody_hopalong.Msg>(64, W, H)
-    bloody_hopalong.step_frame(mut floor_st, 0.016, W, H, mut gsh)
-    let fk0 = floor_scene.step(floor_st, mut gsh, text)
-    let _ = gsh.present(mut floor_scene, fk0, true)
-    let floor_samples: Vec<u64> = []
-    for _ in 0..SAMPLES {
-        let t = std.time.Timer.start()
-        bloody_hopalong.step_frame(mut floor_st, 0.016, W, H, mut gsh)
-        let kind = floor_scene.step(floor_st, mut gsh, text)
-        let pk = if kind is ui.engine.FrameKind.Idle { ui.engine.FrameKind.Paint } else { kind }
-        let _ = gsh.present(mut floor_scene, pk, true)
-        floor_samples.push(t.elapsed_ns() / 1000)
-    }
+    // 7. GPU sections (Metal only).
+    if !bloody_hopalong.gpu_available() {
+        std.sys.Stdio.eprintln("gpu: skipped (no Metal GPU backend on this target; stub timings are not meaningful)")
+    } else {
+        let _ = bloody_hopalong.GpuParticles.prewarm()
+        let probe = make_state(42, bloody_hopalong.DEFAULT_POINTS_SUBSET, bloody_hopalong.DEFAULT_SUBSETS, bloody_hopalong.DEFAULT_LEVELS, true)
+        let _ = bloody_hopalong.gpu_upload_sprite(probe.raster.sprite)
+        let _ = bloody_hopalong.GpuParticles.attach(gsh.host_handle(), 1i32)
+        defer { let _ = bloody_hopalong.GpuParticles.attach(gsh.host_handle(), 0i32) }
 
-    // 6b. GPU prototype: packed frame data sent to the Metal post pass.
-    let gpu_st = make_state(42, false)
-    gpu_st.gpu = true
-    let gpu_scene = ui.Scene.open<bloody_hopalong.Msg>(64, W, H)
-    let _ = bloody_hopalong.gpu_upload_sprite(gpu_st.raster.sprite)
-    let _ = bloody_hopalong.GpuParticles.attach(gsh.host_handle(), 1i32)
-    defer { let _ = bloody_hopalong.GpuParticles.attach(gsh.host_handle(), 0i32) }
-    let gk0 = gpu_scene.step(gpu_st, mut gsh, text)
-    let _ = gsh.present(mut gpu_scene, gk0, true)
-    for _ in 0..4 {
-        bloody_hopalong.step_frame(mut gpu_st, 0.016, W, H, mut gsh)
-        let kind = gpu_scene.step(gpu_st, mut gsh, text)
-        let pk = if kind is ui.engine.FrameKind.Idle { ui.engine.FrameKind.Paint } else { kind }
-        let _ = gsh.present(mut gpu_scene, pk, true)
-    }
-    let gpu_send_samples: Vec<u64> = []
-    for _ in 0..SAMPLES {
-        let t = std.time.Timer.start()
-        bloody_hopalong.step_frame(mut gpu_st, 0.016, W, H, mut gsh)
-        gpu_send_samples.push(t.elapsed_ns() / 1000)
-    }
-    let gpu_frame_samples: Vec<u64> = []
-    for _ in 0..SAMPLES {
-        let t = std.time.Timer.start()
-        bloody_hopalong.step_frame(mut gpu_st, 0.016, W, H, mut gsh)
-        let kind = gpu_scene.step(gpu_st, mut gsh, text)
-        let pk = if kind is ui.engine.FrameKind.Idle { ui.engine.FrameKind.Paint } else { kind }
-        let _ = gsh.present(mut gpu_scene, pk, true)
-        gpu_frame_samples.push(t.elapsed_ns() / 1000)
+        // GPU send only (pack metadata + uniforms).
+        let gpu_scene = ui.Scene.open<bloody_hopalong.Msg>(64, W, H)
+        let gpu_st = make_state(42, bloody_hopalong.DEFAULT_POINTS_SUBSET, bloody_hopalong.DEFAULT_SUBSETS, bloody_hopalong.DEFAULT_LEVELS, true)
+        for _ in 0..WARMUP { frame_once(mut gpu_st, mut gsh, mut gpu_scene, text) }
+        let send_samples = Vec.with_capacity<u64>(SAMPLES)
+        for _ in 0..SAMPLES {
+            let t = std.time.Timer.start()
+            bloody_hopalong.step_frame(mut gpu_st, 0.016, W, H, mut gsh)
+            send_samples.push(t.elapsed_ns() / 1000)
+        }
+        print_stats("gpu send (pack + upload)", mut send_samples)
+
+        // GPU full frame at default 196k particles.
+        let gpu_default_scene = ui.Scene.open<bloody_hopalong.Msg>(64, W, H)
+        let gpu_default_st = make_state(42, bloody_hopalong.DEFAULT_POINTS_SUBSET, bloody_hopalong.DEFAULT_SUBSETS, bloody_hopalong.DEFAULT_LEVELS, true)
+        let gpu_default_samples = timed_frames(mut gpu_default_st, mut gsh, mut gpu_default_scene, text, SAMPLES)
+        let gpu_sorted = gpu_default_samples.clone()
+        gpu_sorted.sort()
+        let gpu_p50 = percentile(gpu_sorted.view_of(), 50)
+        print_stats("gpu full frame (196k)", mut gpu_default_samples)
+
+        // GPU particle sweep from 196k to 5M (2.45M is the old max, 5M is the UI cap).
+        std.sys.Stdio.eprintln("  gpu particle sweep (full frame, p50/p95 over ${SWEEP_SAMPLES} samples):")
+        for (pts, subs, lvls, label) in [
+            (4000u64, 7u64, 7u64, "196k (7x7x4k)")
+            (10000u64, 7u64, 7u64, "490k (7x7x10k)")
+            (20000u64, 7u64, 7u64, "980k (7x7x20k)")
+            (50000u64, 7u64, 7u64, "2.45M (7x7x50k)")
+            (50000u64, 10u64, 10u64, "5.0M (10x10x50k)")
+        ] {
+            let sc = ui.Scene.open<bloody_hopalong.Msg>(64, W, H)
+            let gs = make_state(42, pts, subs, lvls, true)
+            let smp = timed_frames(mut gs, mut gsh, mut sc, text, SWEEP_SAMPLES)
+            smp.sort()
+            std.sys.Stdio.eprintln("    ${label}: p50=${percentile(smp.view_of(), 50)} us  p95=${percentile(smp.view_of(), 95)} us  p99=${percentile(smp.view_of(), 99)} us")
+        }
+        let gpu_ms = gpu_p50.to_f32() / 1000.0
+        std.sys.Stdio.eprintln("gpu (196k) is ${cpu_p50.to_f32() / gpu_p50.to_f32()}x faster than the same-run CPU baseline (${cpu_p50} us vs ${gpu_p50} us)")
+        let _ = gpu_ms
     }
 
-    // 6c. GPU at max points: 50,000 points per subset = 2,450,000 particles.
-    let max_st = make_state(42, false)
-    max_st.sim.settings.points_per_subset = 50000
-    max_st.sim.full_rebuild()
-    max_st.gpu = true
-    let max_scene = ui.Scene.open<bloody_hopalong.Msg>(64, W, H)
-    let mxk0 = max_scene.step(max_st, mut gsh, text)
-    let _ = gsh.present(mut max_scene, mxk0, true)
-    for _ in 0..4 {
-        bloody_hopalong.step_frame(mut max_st, 0.016, W, H, mut gsh)
-        let kind = max_scene.step(max_st, mut gsh, text)
-        let pk = if kind is ui.engine.FrameKind.Idle { ui.engine.FrameKind.Paint } else { kind }
-        let _ = gsh.present(mut max_scene, pk, true)
-    }
-    let gpu_max_samples: Vec<u64> = []
-    for _ in 0..15 {
-        let t = std.time.Timer.start()
-        bloody_hopalong.step_frame(mut max_st, 0.016, W, H, mut gsh)
-        let kind = max_scene.step(max_st, mut gsh, text)
-        let pk = if kind is ui.engine.FrameKind.Idle { ui.engine.FrameKind.Paint } else { kind }
-        let _ = gsh.present(mut max_scene, pk, true)
-        gpu_max_samples.push(t.elapsed_ns() / 1000)
-    }
-
-    // 7. Machine write bandwidth: fill a 64 MiB buffer with 16-byte stores on all workers.
+    // 8. Machine write bandwidth: fill a 64 MiB buffer with 16-byte stores on all workers.
     let fill_bytes: u64 = 64 * 1024 * 1024
-    let fill = Vec.with_capacity<u8>(fill_bytes)
-    for _ in 0..fill_bytes { fill.push(0u8) }
+    let fill = std.Vec.zeroed_u8(fill_bytes)
     let block = std.simd.u8x16.splat(1u8)
     let chunk = 256 * 1024
     let tfill = std.time.Timer.start()
@@ -205,51 +223,11 @@ pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost, std.task
         })
     }
     let fill_ns = tfill.elapsed_ns() / 5
-
-    let r_min = min_of(render_samples)
-    let c_min = min_of(clear_samples)
-    let u_min = min_of(upload_samples)
-    let p_min = min_of(present_samples)
-    let f_min = min_of(frame_samples)
-    let fl_min = min_of(floor_samples)
-    let r_med = median(mut render_samples)
-    let c_med = median(mut clear_samples)
-    let u_med = median(mut upload_samples)
-    let p_med = median(mut present_samples)
-    let f_med = median(mut frame_samples)
-    let fl_med = median(mut floor_samples)
-    let best_ms = f_min.to_f32() / 1000.0
-    let best_speedup = BASELINE_MS / best_ms
-    let gs_min = min_of(gpu_send_samples)
-    let gf_min = min_of(gpu_frame_samples)
-    let gm_min = min_of(gpu_max_samples)
-    let gm_med = median(mut gpu_max_samples)
-    let gs_med = median(mut gpu_send_samples)
-    let gf_med = median(mut gpu_frame_samples)
-    let gpu_ms = gf_med.to_f32() / 1000.0
-    let gpu_speedup = BASELINE_MS / gpu_ms
-    let gpu_best_speedup = BASELINE_MS / (gf_min.to_f32() / 1000.0)
-    let write_gbs = (fill_bytes.to_f64() / fill_ns.to_f64())
-    let frame_ms = f_med.to_f32() / 1000.0
-    let speedup = BASELINE_MS / frame_ms
-    let max_speedup = BASELINE_MS / (fl_med.to_f32() / 1000.0)
-    let target_us: f32 = BASELINE_MS
-    let needed_gbs = (FRAME_BYTES.to_f64() / (target_us.to_f64() * 1000.0))
+    let write_gbs = fill_bytes.to_f64() / fill_ns.to_f64()
+    std.sys.Stdio.eprintln("write bandwidth (64 MiB): ${write_gbs} GB/s")
+    let target_us = REFERENCE_MS
+    let needed_gbs = FRAME_BYTES.to_f64() / (target_us.to_f64() * 1000.0)
     let px_per_ns = (PIX_W * PIX_H).to_f64() / target_us.to_f64() / 1000.0
-
-    std.sys.Stdio.eprintln("bloody-hopalong frame pipeline benchmark (2560 x 1440 RGBA8, 196,000 particles)")
-    std.sys.Stdio.eprintln("workers: ${tasks}   samples: ${SAMPLES}   median of each stage, microseconds")
-    std.sys.Stdio.eprintln("  render (project + splat) : ${r_med} us median, ${r_min} us min")
-    std.sys.Stdio.eprintln("  clear only (no particles): ${c_med} us median, ${c_min} us min")
-    std.sys.Stdio.eprintln("  upload (replace_image)   : ${u_med} us median, ${u_min} us min")
-    std.sys.Stdio.eprintln("  present (UI frame)       : ${p_med} us median, ${p_min} us min")
-    std.sys.Stdio.eprintln("  full frame               : ${f_med} us median, ${f_min} us min  (${speedup}x median, ${best_speedup}x best vs ${BASELINE_MS} ms baseline)")
-    std.sys.Stdio.eprintln("  floor frame (0 particles): ${fl_med} us median, ${fl_min} us min  (max possible speedup ${max_speedup}x)")
-    std.sys.Stdio.eprintln("  gpu send (pack + buffers): ${gs_med} us median, ${gs_min} us min")
-    std.sys.Stdio.eprintln("  gpu full frame           : ${gf_med} us median, ${gf_min} us min  (${gpu_speedup}x median, ${gpu_best_speedup}x best vs ${BASELINE_MS} ms baseline)")
-    std.sys.Stdio.eprintln("  gpu max points (2.45M)   : ${gm_med} us median, ${gm_min} us min")
-    std.sys.Stdio.eprintln("  write bandwidth (64 MiB) : ${write_gbs} GB/s")
     std.sys.Stdio.eprintln("1000x target: ${target_us} us/frame = ${needed_gbs} GB/s for one frame write, ${px_per_ns} pixels/ns")
-    std.sys.Stdio.eprintln("frame bytes: ${FRAME_BYTES}")
     0u8
 }

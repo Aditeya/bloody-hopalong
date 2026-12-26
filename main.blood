@@ -1,19 +1,13 @@
 namespace bloody_hopalong
 
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } {
-    let args = std.os.args()
-    let bench_mode = false
-    let gpu_mode = false
-    for a in args {
-        if a == "--bench" { bench_mode = true }
-        if a == "--gpu" { gpu_mode = true }
-    }
-    if bench_mode {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let opts = parse_args(std.os.args())
+    if opts.bench {
         provide { ui.WindowHost, ThemeProbe, std.tasks.PoolTasks, GpuParticles } {
             return bench.run()
         }
     }
     provide { ui.WindowHost, ThemeProbe, std.tasks.PoolTasks, GpuParticles } {
-        run(gpu_mode)
+        run(opts)
     }
 }

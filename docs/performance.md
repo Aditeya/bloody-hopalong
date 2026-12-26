@@ -4,80 +4,107 @@
 
 - Target: one app frame at 1280×720 points on a 2× display. That is 2560×1440 device pixels and 14,745,600 bytes per RGBA8 frame.
 - Default scene: 196,000 particles (7 levels × 7 subsets × 4000 points).
-- Baseline: 13.4 ms per frame (240 frames in 3.2 s, headless scripted run, before the parallel renderer).
-- Machine: Apple silicon Mac, 10 workers (8 performance cores and 2 efficiency cores), Blood 0.0.19 release build, headless Metal host.
-- Command: `blood build && ./bloody_hopalong --bench`. The benchmark prints the median and the minimum of 41 samples for each stage.
+- Machine: Apple M1 Pro (8 performance cores and 2 efficiency cores, 10 workers), macOS 27.2.1, Blood 0.0.19 release build, headless Metal host.
+- Code commit: `ad24ddb`.
+- Command: `blood build && ./bloody_hopalong --bench`.
+- Samples: 101 warmed frames for the main sections, 31 samples for each GPU sweep point and CPU band count.
+- Reference: 13.4 ms per frame (240 frames in 3.2 s, headless scripted run, before the parallel renderer).
 
-## Result
+The machine was shared with other desktop processes during the recorded run. Frame times include scheduler noise, so the p95 and p99 columns are larger than the p50 column.
 
-Four runs of the benchmark (the numbers vary with CPU frequency and background load):
+## Recorded run
 
-| Stage | Median (µs) | Minimum (µs) | Note |
-|-------|-------------|--------------|------|
-| Render (project + splat) | 1540–2580 | 1210–1730 | 196,000 particles, 10 workers |
-| Clear only (no particles) | 140–170 | 120–135 | 14.7 MB of 16-byte stores |
-| Upload (`replace_image`) | 920–1420 | 900–1140 | 14.7 MB into a Metal texture |
-| Present (UI frame) | 1240–1920 | 1130–1280 | host GPU draw and fence |
-| Full frame | 4450–5320 | 3820–4210 | 2.5–3.0× median, 3.2–3.5× best |
-| Floor frame (0 particles) | 2620–3750 | 2500–2930 | 3.6–5.1× best possible |
+| Stage | p50 (µs) | p95 (µs) | p99 (µs) | Minimum (µs) |
+|-------|----------|----------|----------|--------------|
+| CPU render (project + splat, 196k) | 5580 | 6436 | 7056 | 4656 |
+| CPU clear + tone map (0 particles) | 1306 | 1721 | 1763 | 1229 |
+| CPU upload (`replace_image`) | 1169 | 1348 | 1432 | 925 |
+| CPU present (UI frame) | 1374 | 1851 | 3552 | 1139 |
+| CPU full frame (196k) | 9359 | 11526 | 25206 | 7684 |
+| CPU floor frame (0 particles) | 5116 | 6502 | 6977 | 4284 |
+| GPU send (pack + upload) | 0 | 0 | 1 | 0 |
+| GPU full frame (196k) | 1956 | 2445 | 2525 | 1557 |
 
-- Write bandwidth: 78–82 GB/s for a 64 MiB fill with 16-byte stores on all workers.
-- Scripted 240-frame headless run: 3.2 s before, 1.6–1.9 s after. The run includes process startup and the host script.
+- Same-run CPU baseline: full frame p50 = 9359 µs (1.43× faster than the 13.4 ms reference).
+- The 196k GPU frame is 4.78× faster than the same-run CPU full frame (9359 µs / 1956 µs).
+- Write bandwidth: 23.2 GB/s for a 64 MiB fill with 16-byte stores on all workers in this recorded run. Across runs on the shared machine it measured 23–87 GB/s.
+
+### CPU band sweep
+
+Render only, 196,000 particles, 31 samples:
+
+| Band count | p50 (µs) | p95 (µs) |
+|------------|----------|----------|
+| 10 | 7131 | 7501 |
+| 20 | 5352 | 5818 |
+| 40 | 5191 | 5607 |
+
+The default band count is two bands for each worker (20 bands on 10 workers).
+
+### GPU particle sweep
+
+Full frame (send + scene step + present), 31 samples:
+
+| Particles | Sets × points | p50 (µs) | p95 (µs) | p99 (µs) |
+|-----------|---------------|----------|----------|----------|
+| 196,000 | 7 × 7 × 4,000 | 1881 | 2514 | 2650 |
+| 490,000 | 7 × 7 × 10,000 | 3777 | 4350 | 4661 |
+| 980,000 | 7 × 7 × 20,000 | 6304 | 7341 | 7428 |
+| 2,450,000 (old maximum) | 7 × 7 × 50,000 | 15665 | 17248 | 17918 |
+| 5,000,000 (UI maximum) | 10 × 10 × 50,000 | 27040 | 30002 | 30025 |
+
+The 2.45M frame fits the 16.7 ms period of a 60 Hz display. The 5M frame does not fit 60 Hz.
 
 ## Changes that gave the speedup
 
-1. Projection phase: 10 workers project the 49 particle sets into flat splat records. Each particle is projected one time.
-2. Splat phase: the frame splits into 20 horizontal bands. Workers clear and splat their bands at the same time. Each particle makes 9 clamped byte taps.
-3. The fog lookup table is built only when the fog density changes.
-4. The UI scene is not rebuilt when only the frame texture changes. The loop presents the same scene with the new texture.
-5. The poll wait adapts to the last frame time, so a slow frame does not add a 6 ms sleep.
-6. The rasterizer adds splats directly to the 8-bit sRGB frame. It has no float buffer and no tone-map pass.
+1. Projection phase: workers project fixed 512-particle chunks into compact splat records. The old layout used one chunk for each particle set, so a 1×1 scene used one worker.
+2. Band buckets: a counting pass records the bands each splat touches. A prefix sum gives each projection chunk a disjoint slice in each band. Band workers read only their own splats and do not scan every record in every band.
+3. Band count: the renderer derives the band count from the worker count (two bands for each worker) and accepts a benchmark override.
+4. Clear and tone map: each band clears its chunk with 16-byte SIMD zero stores. It adds splats into a u16 fixed-point linear buffer. Then it maps each channel through a 64K tone-map lookup table to sRGB. The lookup table replaces one `pow` call for each channel for each pixel.
+5. Resolution-independent splats: the splat radius comes from the frame height (3×3 at 720p, 5×5 at 1440p) and the width on ultrawide frames. The kernel uses 8-bit fractional weights.
+6. Shared snapshots: particle sets hold a snapshot slot and subset index. A wrap changes the slot and copies no point storage. The GPU uploads each `(snapshot version, subset)` array one time and points metadata at its offset.
+7. GPU accumulation: the particle pass accumulates linear light into an RGBA16F offscreen texture with additive blending. A composite pass applies the shared tone curve `c / (1 + c)` into the sRGB target.
+8. GPU draws: one instanced draw for each set removes integer division and modulo from the vertex shader. The vertex shader culls particles behind the camera and particles below the visibility threshold.
+9. GPU setup: the shader library and both pipelines compile during `prewarm`, before the first visible frame. Metadata uses a four-slot buffer ring.
+10. CPU allocation: pixel, splat, bucket, and accumulation buffers use bulk allocation (`Vec.zeroed_u8`, `Vec.filled`) instead of one push for each element.
+11. UI scene reuse: the loop presents the same scene while only the frame texture changes. The FPS text refreshes at 2 Hz, and frame pacing uses an absolute 60 Hz deadline.
 
 ## Why a 1000× gain is not possible
 
 The 1000× target is 13.4 µs per frame, or about 74,600 frames per second.
 
-- Memory write bound: one 14.7 MB frame in 13.4 µs needs 1100 GB/s. Measured byte-store bandwidth is 78–82 GB/s, 13–14× lower. This count covers one write of the frame only. The upload and the present add more memory traffic.
+- Memory write bound: one 14.7 MB frame in 13.4 µs needs 1100 GB/s. Measured byte-store bandwidth is 23–87 GB/s, at least 13× lower. This count covers one write of the frame only. The upload and the present add more memory traffic.
 - Per particle bound: 13.4 µs / 196,000 particles = 68 ps per particle. At 3.5 GHz, that is 0.24 cycles per particle. To read only the 8-byte orbit points (1.57 MB) in 13.4 µs needs 117 GB/s.
 - Per pixel bound: 3.69M pixels in 13.4 µs = 275 pixels per nanosecond.
-- Measured pipeline floor: a frame with zero particles costs 2.6–3.7 ms (clear, upload, present, and loop). The best possible speedup for this pipeline is 3.6–5.1×.
-- Display bound: a 60 Hz display shows one frame each 16.7 ms. The 4.5–5.3 ms frame is already below that time.
+- Measured pipeline floor: a frame with zero particles has a p50 of 5.1 ms (clear, tone map, upload, present, and loop). The best possible speedup for this pipeline is about 2.6×.
+- Display bound: a 60 Hz display shows one frame each 16.7 ms.
 
 ## The remaining floor
 
-With the GPU prototype the fastest frame is about 1.3–1.45 ms: GPU send (~0.003 ms) + UI present (~1.3 ms). The present call is inside the `pkg/ui` host and is required for each new frame. A present with no particles measured 1.2–1.9 ms. Even a no-op frame is 90–140× above the 13.4 µs target, before any particle work or the 16.7 ms display period.
-
 For the CPU path:
 
-- Full frame = floor frame (2.6–3.7 ms) + particle render (1.5–2.2 ms).
+- Full frame (9.36 ms) = floor frame (5.12 ms) + particle render (5.58 ms) minus overlap in the share of upload and scene step.
 - The floor has these parts:
-  - Upload: 0.9–1.4 ms to copy 14.7 MB into a Metal texture ring.
-  - Present: 1.2–1.3 ms for the host GPU draw and fence.
-  - Clear: 0.14–0.17 ms.
+  - Upload: 1.17 ms to copy 14.7 MB into a Metal texture ring.
+  - Present: 1.37 ms for the host GPU draw and fence.
+  - Clear and tone map: 1.31 ms for a frame with zero particles.
   - Loop and scene step: the rest.
 - The upload and the present are calls inside the `pkg/ui` host. The app cannot show a new frame without them.
-- The renderer has two parallel phases across 10 workers. Projection does about 30 floating-point operations per particle. The splat does 9 byte taps per particle (1.76M taps per frame).
-- The single-thread renderer took 9.3 ms. The two-phase parallel renderer takes 1.5–2.2 ms, about 5–6× faster on 10 workers.
-- The remaining slack in the renderer is about 1 ms. The floor is larger than the renderer.
+- The renderer has two parallel phases. Projection does about 30 floating-point operations for each particle. At 1440p, the splat kernel has 25 taps for each particle (4.9M taps per frame), and each tap adds three u16 channels.
+- The older 8-bit byte-additive renderer took 1.5–2.2 ms for the render phase on 10 workers. The linear accumulation and 25-tap kernel increase the render cost, and the tone-map lookup keeps the full frame below the 16.7 ms display period.
 
 ## GPU prototype
 
-The prototype (`./bloody_hopalong --bench` prints `gpu send` and `gpu full frame`) draws the particles in a Metal post pass on the `pkg/ui` target texture. It ports `particle.wgsl`: 196,000 instanced billboards, storage buffers for orbit points and set metadata, exponential fog, and additive texture reads of the galaxy sprite.
+The prototype (`./bloody_hopalong --bench` prints the GPU sections) draws particles in a Metal post pass on the `pkg/ui` target texture.
 
-| Stage | Median (µs) | Minimum (µs) |
-|-------|-------------|--------------|
-| GPU send (metadata + uniforms; orbit points only when a set wraps) | 2–3 | 2 |
-| GPU full frame (send + scene step + present), 196k particles | 1300–1450 | 1270–1350 |
-| GPU full frame at max points (2,450,000 particles) | 12400–13500 | 12300–12900 |
-
-- The GPU frame is 1300–1450 µs, 9.4–10.2× faster than the 13.4 ms baseline. That is about 3× faster than the parallel CPU frame (4100–4700 µs).
-- Orbit points live in one persistent shared Metal buffer. Only sets whose baked orbit changed (`baked_version`) copy their points. The send costs 2–3 µs.
-- At max points (50,000 points per subset = 2.45M particles) the GPU frame is 12.4–13.5 ms. That fits in the 16.7 ms period of a 60 Hz display.
-- Crisp dots: the billboard uses 0.25× the original size (6.4×3.6 px at 2560×1440). The central 64 px of the 128 px sprite is box-filtered 4× to 16 px. The fragment shader discards sprite alpha below 0.2. This keeps the bright core and drops the wide faint halo that made the first port look blurry.
-- The FPS overlay is a rounded pill. The GPU post pass masks particles only behind the pill rectangle, so the pill looks the same in CPU and GPU mode.
-- The prototype uses the Mac host post-pass callback `blood_mac_set_post_pass` (declared in the `pkg/ui` Mac ABI header). Other targets use `ffi/gpu_stub.c`, which draws nothing.
+- Orbit points live in shared Metal buffer slots. Sets with the same snapshot version and subset use the same offset. Only new `(version, subset)` pairs copy points. When no set wraps, the send costs under 1 µs.
+- The galaxy sprite is the whole 128 px image box-filtered 4× to 32×32. The vertex shader maps the same central sprite fraction as the CPU kernel cells. It draws a `(2r+1)` pixel billboard, so the two paths match in size and brightness. The fragment shader discards only sprite alpha below 0.02, so the soft halo stays visible.
+- The particle pass writes to an RGBA16F offscreen texture with additive blending. The composite pass samples that texture over the full frame and adds the tone-mapped colour (`c / (1 + c)`) to the target with `One/One` blending.
+- The FPS overlay is a rounded pill sized from its text. The particle shader masks the full panel rectangle and the full pill rectangle from shared layout helpers, so the mask cannot drift from the UI.
+- The prototype uses the Mac host post-pass callback `blood_mac_set_post_pass`. The type is pinned to the Blood 0.0.19 `pkg/ui/mac/ui_abi.h` ABI with a compile-time assertion in `ffi/gpu_mac.m`. Other targets use `ffi/gpu_stub.c`, which draws nothing, and `--bench` skips the GPU sections with a message.
 
 ## Limits of this evidence
 
 - No measurement can show absolute optimality. These numbers are measured lower bounds for this pipeline on this machine.
-- Frame times vary with CPU frequency and background load. The benchmark prints the median and the minimum.
+- Frame times vary with CPU frequency, GPU frequency, and background load. The benchmark prints p50, p95, p99, and minimum for each stage.
+- Vertex and fragment time are not separated with Metal timestamps. The sweep shows total frame cost at each particle count.

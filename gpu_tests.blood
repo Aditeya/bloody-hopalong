@@ -1,0 +1,126 @@
+namespace bloody_hopalong
+
+test "gpu sprite filter downsamples the whole 128px sprite to 32px" {
+    let s = Sprite.glow()
+    // Non-128 sprite: bytes replicate luminance at source size.
+    let glow_rgba = gpu_sprite_rgba(s)
+    assert gpu_sprite_size(s) == (64, 64)
+    assert glow_rgba.len() == 64 * 64 * 4
+    assert glow_rgba[0] == s.lum[0] && glow_rgba[1] == s.lum[0] && glow_rgba[3] == s.lum[0]
+    let idx = (32 * 64 + 32) * 4
+    assert glow_rgba[idx] == s.lum[32 * 64 + 32]
+
+    // 128x128 sprite: full sprite box-filtered 4x to 32x32 (halo and core kept).
+    let lum = Vec.with_capacity<u8>(128 * 128)
+    for _ in 0..(128u64 * 128u64) { lum.push(100u8) }
+    for y in 0..4 {
+        for x in 0..4 { lum[y * 128 + x] = 200u8 }
+    }
+    for y in 64..68 {
+        for x in 64..68 { lum[y * 128 + x] = 0u8 }
+    }
+    let big = Sprite { w: 128, h: 128, lum }
+    assert gpu_sprite_size(big) == (32, 32)
+    let rgba = gpu_sprite_rgba(big)
+    assert rgba.len() == 32 * 32 * 4
+    // Output texel (0,0) averages source (0..4, 0..4) including the bright corner block.
+    assert rgba[0] == 200u8 && rgba[3] == 200u8
+    // Output texel (16,16) averages source (64..68, 64..68) which is black.
+    let mid = (16 * 32 + 16) * 4
+    assert rgba[mid] == 0u8
+    // Every output texel is replicated across RGBA.
+    assert rgba[4] == 100u8 && rgba[7] == 100u8
+}
+
+test "mat4_cols flattens columns in order" {
+    let m = math.Mat4.from_cols(
+        math.Vec4 { x: 1.0, y: 2.0, z: 3.0, w: 4.0 },
+        math.Vec4 { x: 5.0, y: 6.0, z: 7.0, w: 8.0 },
+        math.Vec4 { x: 9.0, y: 10.0, z: 11.0, w: 12.0 },
+        math.Vec4 { x: 13.0, y: 14.0, z: 15.0, w: 16.0 },
+    )
+    let cols = mat4_cols(m)
+    for i in 0..16 { assert cols[i] == (i + 1).to_f32() }
+    let sim = HopalongSim.with_seed(1)
+    let u = build_uniforms(sim, 16.0 / 9.0)
+    let vp = mat4_cols(u.view_proj)
+    assert vp[0] == u.view_proj.x_axis.x && vp[3] == u.view_proj.x_axis.w
+    assert vp[12] == u.view_proj.w_axis.x && vp[15] == u.view_proj.w_axis.w
+    for v in vp { assert std.f32.abs(v) < 1.0e9 }
+}
+
+test "pack_gpu_meta writes eight floats per set" {
+    let sim = HopalongSim.with_seed(7)
+    sim.camera_z = 900.0
+    sim.particle_sets[0].z_rotation = 0.5
+    sim.particle_sets[0].z_position = 12.5
+    let out: Vec<f32> = []
+    pack_gpu_meta(sim, mut out)
+    let sets = sim.particle_sets.len()
+    let pps = sim.settings.points_per_subset
+    assert sets == 49 && pps == 4000
+    assert out.len() == sets * 8
+    for i in 0..sets {
+        let ps = sim.particle_sets[i]
+        let o = i * 8
+        assert out[o] == ps.z_position
+        assert std.f32.abs(out[o + 1] * out[o + 1] + out[o + 2] * out[o + 2] - 1.0) < 0.001
+        assert out[o + 3] == (i * pps).to_f32()
+        let c = ps.cached_color
+        assert std.f32.abs(out[o + 4] - c[0].to_f32() / 255.0) < 0.0001
+        assert std.f32.abs(out[o + 5] - c[1].to_f32() / 255.0) < 0.0001
+        assert std.f32.abs(out[o + 6] - c[2].to_f32() / 255.0) < 0.0001
+        assert out[o + 7] == 1.0
+    }
+    assert out[0] == 12.5
+    assert std.f32.abs(out[1] - std.f32.sin(0.5)) < 0.0001
+    assert std.f32.abs(out[2] - std.f32.cos(0.5)) < 0.0001
+    // Re-packing clears the previous length.
+    pack_gpu_meta(sim, mut out)
+    assert out.len() == sets * 8
+}
+
+test "pack_gpu_meta_with writes explicit shared snapshot offsets" {
+    let sim = HopalongSim.with_seed(7)
+    assert sim.baked_orbits.len() == 1
+    // All sets on the same epoch share one snapshot slot; subset i is the same point array.
+    for si in 0..sim.particle_sets.len() {
+        assert sim.particle_sets[si].baked_slot == sim.latest_baked_slot
+    }
+    let offsets = std.Vec.filled<u32>(sim.particle_sets.len(), 0u32)
+    let pps = sim.settings.points_per_subset.to_u32()
+    // Default layout: subset i at offset i * pps; sets with the same subset share it.
+    for si in 0..sim.particle_sets.len() {
+        offsets[si] = (sim.particle_sets[si].subset_index.to_u32()) * pps
+    }
+    let out: Vec<f32> = []
+    pack_gpu_meta_with(sim, offsets.view_of(), mut out)
+    assert out.len() == sim.particle_sets.len() * 8
+    assert out[3] == 0.0
+    assert out[8 + 3] == pps.to_f32()
+    let sets = sim.settings.subset_count
+    assert out[sets * 8 + 3] == 0.0
+}
+
+test "wrap shares a snapshot slot instead of copying point storage" {
+    let sim = HopalongSim.with_seed(17)
+    let old_slot = sim.particle_sets[0].baked_slot
+    sim.regenerate_orbit()
+    let new_slot = sim.latest_baked_slot
+    assert new_slot != old_slot
+    // Before wrap, every set still points at the old shared snapshot.
+    for ps in sim.particle_sets { assert ps.baked_slot == old_slot && ps.needs_update }
+    sim.particle_sets[0].z_position = sim.camera_z + 1.0
+    sim.update(0.016)
+    // After wrap, the set points at the new shared slot; no per-set copy is stored.
+    assert sim.particle_sets[0].baked_slot == new_slot
+    assert sim.particle_sets[0].baked_version == sim.orbit_version
+    assert sim.particle_sets[1].baked_slot == old_slot
+    assert sim.baked_orbits.len() == 2
+    // All sets of a fresh rebuild share one slot.
+    let fresh = HopalongSim.with_seed(18)
+    for ps in fresh.particle_sets {
+        assert ps.baked_slot == fresh.latest_baked_slot
+        assert fresh.baked_orbits.len() == 1
+    }
+}

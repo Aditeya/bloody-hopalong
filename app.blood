@@ -24,6 +24,156 @@ pub enum Msg {
     SetPointsK { value: f32 }
     SetSubsets { value: f32 }
     SetLevels { value: f32 }
+    TogglePause
+    HoldOrbit
+    NextOrbit
+    PrevOrbit
+    ToggleShortcuts
+    DragStart { x: f32, y: f32 }
+    DragEnd
+    Zoom { dy: f32 }
+    SetOrbitParam { which: u64, value: f32 }
+    SetFormula { index: u64 }
+    Capture
+    CopyPreset
+    PastePreset
+}
+
+/// Frame budget at 60 Hz in nanoseconds.
+pub const FRAME_NS: u64 = 16_666_667
+/// FPS overlay text refresh period in frames (2 Hz at 60 Hz).
+pub const FPS_REFRESH_FRAMES: u64 = 30
+
+/// Panel margin around the settings column, panel width, and slider width.
+pub const PANEL_MARGIN: f32 = 8.0
+pub const PANEL_W: f32 = 280.0
+pub const PANEL_SLIDER_W: f32 = 252.0
+/// FPS pill geometry: top/right offset, height, minimum width, text advance and padding.
+pub const FPS_MARGIN_TOP: f32 = 10.0
+pub const FPS_MARGIN_RIGHT: f32 = 14.0
+pub const FPS_PILL_H: f32 = 26.0
+pub const FPS_PILL_MIN_W: f32 = 78.0
+pub const FPS_FONT_ADVANCE: f32 = 9.0
+pub const FPS_PILL_PAD_X: f32 = 24.0
+
+/// Milliseconds to wait in the host poll before the absolute `next_deadline_ns`.
+/// Returns 0 when the frame is already late.
+pub fn frame_wait_ms(next_deadline_ns: u64, now_ns: u64) -> u64 {
+    if now_ns >= next_deadline_ns { return 0 }
+    let rem = next_deadline_ns - now_ns
+    (rem + 999_999) / 1_000_000
+}
+
+/// True on frames where the FPS overlay text may refresh.
+pub fn fps_refresh_due(frame_index: u64) -> bool {
+    frame_index % FPS_REFRESH_FRAMES == 0
+}
+
+/// Refreshes the shown FPS number at 2 Hz; returns true when the overlay text changed.
+pub fn refresh_fps(mut s: AppState, frame_index: u64) -> bool {
+    if !s.show_fps { return false }
+    if !fps_refresh_due(frame_index) { return false }
+    let shown = std.f32.round(s.fps_window.fps()).to_u64()
+    if shown == s.fps_shown { return false }
+    s.fps_shown = shown
+    true
+}
+
+/// Axis-aligned rectangle in logical points, origin top-left.
+@derive(Copy, Show)
+pub struct Rect {
+    pub x0: f32 = 0.0
+    pub y0: f32 = 0.0
+    pub x1: f32 = 0.0
+    pub y1: f32 = 0.0
+}
+
+pub fn Rect.as_array(r: Rect) -> [f32; 4] {
+    [r.x0, r.y0, r.x1, r.y1]
+}
+
+/// Settings panel rectangle (panel column, without the holder padding).
+pub fn panel_rect(vp_h: f32) -> Rect {
+    let panel_h = std.f32.max(vp_h - PANEL_MARGIN * 2.0, 160.0)
+    Rect { x0: PANEL_MARGIN, y0: PANEL_MARGIN, x1: PANEL_MARGIN + PANEL_W, y1: PANEL_MARGIN + panel_h }
+}
+
+/// FPS pill text.
+pub fn fps_label(fps: u64) -> str {
+    "${fps} FPS"
+}
+
+/// FPS pill width sized for the label text, never smaller than the base pill.
+pub fn fps_pill_width(label_len: u64) -> f32 {
+    std.f32.max(FPS_PILL_MIN_W, FPS_PILL_PAD_X + FPS_FONT_ADVANCE * label_len.to_f32())
+}
+
+/// FPS pill rectangle at the top-right corner.
+pub fn fps_pill_rect(vp_w: f32, label_len: u64) -> Rect {
+    let x1 = vp_w - FPS_MARGIN_RIGHT
+    let w = fps_pill_width(label_len)
+    Rect { x0: x1 - w, y0: FPS_MARGIN_TOP, x1, y1: FPS_MARGIN_TOP + FPS_PILL_H }
+}
+
+/// Rectangles (panel, fps pill) the GPU post pass must not draw over. A zero rect is inactive.
+pub fn gpu_mask_rects(s: AppState) -> ([f32; 4], [f32; 4]) {
+    let panel: [f32; 4] = if s.show_settings { panel_rect(s.vp_h).as_array() } else { [0.0, 0.0, 0.0, 0.0] }
+    let fps: [f32; 4] = if s.show_fps { fps_pill_rect(s.vp_w, fps_label(s.fps_shown).len()).as_array() } else { [0.0, 0.0, 0.0, 0.0] }
+    (panel, fps)
+}
+
+/// Command-line options accepted by the executable.
+pub struct CliOptions {
+    pub bench: bool = false
+    pub force_gpu: bool = false
+    pub force_cpu: bool = false
+    pub seed: Option<u64> = .None
+    pub steps: Option<u64> = .None
+    pub dt: Option<f32> = .None
+    pub preset_path: Option<str> = .None
+}
+
+priv fn parse_u64_opt(s: str) -> Option<u64> {
+    let v = std.num.parse_u64(s) catch { _ => { return .None } }
+    .Some(v)
+}
+
+priv fn parse_f32_opt(s: str) -> Option<f32> {
+    let v = std.num.parse_f32(s) catch { _ => { return .None } }
+    if !std.f32.is_finite(v) { return .None }
+    .Some(v)
+}
+
+/// Parses CLI arguments. Unknown flags are ignored.
+pub fn parse_args(args: [str]) -> CliOptions {
+    let opts = CliOptions {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--bench" {
+            opts.bench = true
+        } else if a == "--gpu" {
+            opts.force_gpu = true
+        } else if a == "--cpu" {
+            opts.force_cpu = true
+        } else if a == "--seed" && i + 1 < args.len() {
+            opts.seed = parse_u64_opt(args[i + 1])
+            i += 1
+        } else if a == "--steps" && i + 1 < args.len() {
+            opts.steps = parse_u64_opt(args[i + 1])
+            i += 1
+        } else if a == "--dt" && i + 1 < args.len() {
+            if parse_f32_opt(args[i + 1]) is .Some(d) {
+                if d > 0.0 { opts.dt = .Some(std.f32.clamp(d, 0.001, MAX_DT)) }
+            }
+            i += 1
+        } else if a == "--preset" && i + 1 < args.len() {
+            opts.preset_path = .Some(args[i + 1].clone())
+            i += 1
+        }
+        i += 1
+    }
+    opts
 }
 
 @derive(Copy)
@@ -63,8 +213,9 @@ pub struct AppState {
     pub gpu: bool
     pub gpu_points: Vec<f32>
     pub gpu_meta: Vec<f32>
-    /// Orbit version last uploaded for each set, and the configured GPU buffer layout.
-    pub gpu_baked: Vec<u64>
+    /// Shared GPU orbit slots: (snapshot version, subset) uploaded at each slot index.
+    pub gpu_pair_version: Vec<u64>
+    pub gpu_pair_subset: Vec<u64>
     pub gpu_cfg_ok: bool
     pub gpu_cfg_sets: u64
     pub gpu_cfg_pps: u64
@@ -77,11 +228,24 @@ pub struct AppState {
     pub pending_subsets: u64
     pub pending_levels: u64
     pub pending_frames: u64
+    /// True when the Keyboard Shortcuts list is expanded.
+    pub show_shortcuts: bool
+    /// Canvas drag state for direct camera control.
+    pub dragging: bool
+    pub drag_x: f32
+    pub drag_y: f32
+    /// One-shot screenshot and preset clipboard requests handled by the event loop.
+    pub capture_requested: bool
+    pub preset_copy_requested: bool
+    pub preset_paste_requested: bool
+    /// Last action status shown in the panel (screenshot, preset copy/paste).
+    pub status: str
 }
 
-pub fn AppState.new() -> AppState needs { std.sys.Clock } {
+/// Builds a fresh application state with a deterministic simulation seed.
+pub fn AppState.with_seed(seed: u64) -> AppState {
     AppState {
-        sim: HopalongSim.new()
+        sim: HopalongSim.with_seed(seed)
         show_settings: false
         show_fps: false
         vp_w: 1280.0
@@ -94,7 +258,8 @@ pub fn AppState.new() -> AppState needs { std.sys.Clock } {
         gpu: false
         gpu_points: []
         gpu_meta: []
-        gpu_baked: []
+        gpu_pair_version: []
+        gpu_pair_subset: []
         gpu_cfg_ok: false
         gpu_cfg_sets: 0
         gpu_cfg_pps: 0
@@ -104,7 +269,22 @@ pub fn AppState.new() -> AppState needs { std.sys.Clock } {
         pending_subsets: 0
         pending_levels: 0
         pending_frames: 0
+        show_shortcuts: false
+        dragging: false
+        drag_x: 0.0
+        drag_y: 0.0
+        capture_requested: false
+        preset_copy_requested: false
+        preset_paste_requested: false
+        status: ""
     }
+}
+
+pub fn AppState.new() -> AppState needs { std.sys.Clock } {
+    let timer = std.time.Timer.start()
+    let s = AppState.with_seed(timer.elapsed_ns() ^ 0x9E37_79B9_7F4A_7C15u64)
+    s.sim = HopalongSim.new()
+    s
 }
 
 /// Advances the simulation, rasterizes the particle field, and uploads it as the frame image.
@@ -185,9 +365,26 @@ pub fn apply_gpu_status(mut s: AppState, rc: i32) -> bool {
 pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         Msg.Pointer { x, y } => {
-            s.sim.mouse_x = x - s.vp_w * 0.5
-            s.sim.mouse_y = y - s.vp_h * 0.5
+            if s.dragging {
+                let dx = x - s.drag_x
+                let dy = y - s.drag_y
+                s.drag_x = x
+                s.drag_y = y
+                s.sim.drag_camera(dx, dy)
+            } else {
+                s.sim.mouse_x = x - s.vp_w * 0.5
+                s.sim.mouse_y = y - s.vp_h * 0.5
+            }
         }
+        Msg.DragStart { x, y } => {
+            if !in_panel(s.show_settings, s.vp_h, x, y) {
+                s.dragging = true
+                s.drag_x = x
+                s.drag_y = y
+            }
+        }
+        Msg.DragEnd => s.dragging = false
+        Msg.Zoom { dy } => s.sim.zoom_camera(dy)
         Msg.ToggleSettings => s.show_settings = !s.show_settings
         Msg.SpeedUp => s.sim.settings.speed = std.f32.min(s.sim.settings.speed + 15.0, SPEED_MAX)
         Msg.SpeedDown => s.sim.settings.speed = std.f32.max(s.sim.settings.speed - 15.0, SPEED_MIN)
@@ -196,22 +393,17 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.ResetDefaults => s.sim.reset_defaults()
         Msg.ToggleMouseLock => s.sim.settings.mouse_locked = !s.sim.settings.mouse_locked
         Msg.CenterCamera => s.sim.center_camera()
-        Msg.ToggleCenter => {
-            let centered = s.sim.settings.mouse_locked
-                && std.f32.abs(s.sim.camera_x) < 1.0
-                && std.f32.abs(s.sim.camera_y) < 1.0
-            if centered {
-                s.sim.settings.mouse_locked = false
-            } else {
-                s.sim.camera_x = 0.0
-                s.sim.camera_y = 0.0
-                s.sim.mouse_x = 0.0
-                s.sim.mouse_y = 0.0
-                s.sim.settings.mouse_locked = true
-            }
-        }
+        Msg.ToggleCenter => s.sim.center_camera()
+        Msg.TogglePause => s.sim.paused = !s.sim.paused
+        Msg.HoldOrbit => s.sim.hold_orbit = !s.sim.hold_orbit
+        Msg.NextOrbit => s.sim.next_orbit()
+        Msg.PrevOrbit => s.sim.prev_orbit()
+        Msg.ToggleShortcuts => s.show_shortcuts = !s.show_shortcuts
         Msg.ToggleFullscreen => cmds.fullscreen()
-        Msg.ToggleFps => s.show_fps = !s.show_fps
+        Msg.ToggleFps => {
+            s.show_fps = !s.show_fps
+            if s.show_fps { s.fps_shown = std.f32.round(s.fps_window.fps()).to_u64() }
+        }
         Msg.ToggleGpu => s.gpu = !s.gpu
         Msg.Quit => cmds.quit()
         Msg.SetSpeed { value } => s.sim.settings.speed = std.f32.clamp(value * 60.0, SPEED_MIN, SPEED_MAX)
@@ -235,6 +427,25 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.pending_levels = std.num.min<u64>(std.num.max<u64>(raw, LEVELS_MIN), LEVELS_MAX)
             s.pending_frames = 8
         }
+        Msg.SetOrbitParam { which, value } => {
+            let p = s.sim.orbit_params
+            let next = OrbitParams {
+                a: if which == 0 { value } else { p.a }
+                b: if which == 1 { value } else { p.b }
+                c: if which == 2 { value } else { p.c }
+                d: if which == 3 { value } else { p.d }
+                e: if which == 4 { value } else { p.e }
+            }
+            let formula = s.sim.formula
+            s.sim.apply_orbit_params(next, formula)
+        }
+        Msg.SetFormula { index } => {
+            let cur = s.sim.orbit_params
+            s.sim.apply_orbit_params(cur, OrbitFormula.from_index(index))
+        }
+        Msg.Capture => s.capture_requested = true
+        Msg.CopyPreset => s.preset_copy_requested = true
+        Msg.PastePreset => s.preset_paste_requested = true
     }
 }
 
@@ -264,19 +475,117 @@ pub fn format_number(n: u64) -> str {
     out
 }
 
+/// True when a logical point lies inside the open settings panel.
+pub fn in_panel(show_settings: bool, vp_h: f32, x: f32, y: f32) -> bool {
+    if !show_settings { return false }
+    let r = panel_rect(vp_h)
+    x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1
+}
+
+/// Formats a float with a fixed number of decimals (0, 1, or 2) without exponent notation.
+pub fn format_fixed(value: f32, decimals: u64) -> str {
+    if !std.f32.is_finite(value) { return "-" }
+    let neg = value < 0.0
+    let scale: f32 = if decimals == 0 { 1.0 } else if decimals == 1 { 10.0 } else { 100.0 }
+    let rounded = std.f32.round(std.f32.abs(value) * scale)
+    let n: u64 = if rounded >= 9.0e15 { 9_000_000_000_000_000u64 } else { rounded.to_u64() }
+    if decimals == 0 {
+        if neg && n > 0 { return "-$n" }
+        return "$n"
+    }
+    let div: u64 = if decimals == 1 { 10 } else { 100 }
+    let whole = n / div
+    let frac = n % div
+    let frac_s = if decimals == 1 {
+        "$frac"
+    } else if frac < 10 {
+        "0$frac"
+    } else {
+        "$frac"
+    }
+    let body = "${whole}.${frac_s}"
+    if neg && n > 0 { "-${body}" } else { body }
+}
+
+pub fn format_fov(v: f32) -> str {
+    "${format_fixed(v, 0)}°"
+}
+
+pub fn format_points_k(count: u64) -> str {
+    "${format_fixed(count.to_f32() / 1000.0, 1)}k"
+}
+
+/// Keyboard shortcut rows shown in the panel and kept in sync with the README and key handler.
+pub fn shortcut_list() -> [str; 14] {
+    [
+        "Tab  Panel"
+        "Space  Pause"
+        "Up/Down  Speed"
+        "Left/Right  Rotate"
+        "H  Hold orbit"
+        "N  Next orbit"
+        "P  Prev orbit"
+        "L  Mouse lock"
+        "C  Center camera"
+        "R  Reset defaults"
+        "F  Fullscreen"
+        "G  GPU particles"
+        "S  Screenshot"
+        "Q  Quit"
+    ]
+}
+
+pub const SCREENSHOT_PATH: str = "hopalong.png"
+
+/// Encodes opaque RGBA pixels as a PNG (clean frame, no UI overlay). Returns None on invalid input.
+pub fn encode_clean_png(pixels: [u8], w: u64, h: u64) -> Option<Vec<u8>> {
+    if w == 0 || h == 0 || w > 100000 || h > 100000 { return .None }
+    let need = w * h * 4
+    if pixels.len() < need { return .None }
+    let buf = Vec.with_capacity<u8>(need)
+    for i in 0..need { buf.push(pixels[i]) }
+    let img = image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move buf }
+    let bytes = image.png_encode(img) catch { _ => { return .None } }
+    .Some(move bytes)
+}
+
+/// Writes the current CPU rasterizer frame to `SCREENSHOT_PATH` as a clean PNG.
+pub fn capture_cpu(mut s: AppState) -> bool needs { std.sys.Fs } {
+    let encoded = encode_clean_png(s.raster.pixels.view_of(), s.raster.w, s.raster.h)
+    match encoded {
+        .None => {
+            s.status = "Screenshot failed"
+            false
+        }
+        .Some(bytes) => {
+            let saved = true
+            try { std.sys.Fs.write(SCREENSHOT_PATH, bytes)? } catch { _ => { saved = false } }
+            if saved { s.status = "Saved hopalong.png" } else { s.status = "Screenshot failed" }
+            saved
+        }
+    }
+}
+
+pub const SHORTCUT_ROW_H: f32 = 15.0
+
 priv fn slider_row<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     label_key: str,
     slider_key: str,
     label: str,
     value: f32,
+    value_text: str,
     spec: ui.kit.SliderSpec,
     theme: ui.tokens.Theme,
     label_style: ui.StyleId,
+    value_style: ui.StyleId,
     on_change: |f32| -> Msg,
 ) {
-    v.text(label_key, label, label_style)
-    ui.kit.slider(mut v, slider_key, label, value, spec, theme, on_change)
+    v.row("${label_key}_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
+        v.text(label_key, label, label_style)
+        v.text("${label_key}_val", value_text, value_style)
+    })
+    ui.kit.slider(mut v, slider_key, "${label}: ${value_text}", value, spec, theme, on_change)
 }
 
 // ── Draw ───────────────────────────────────────────────────────────────────────
@@ -297,6 +606,7 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
     let image = s.image
     let gpu = s.gpu
     let gpu_ready = s.gpu_ready
+    let fps_text = fps_label(s.fps_shown)
 
     v.stack("root", ui.Box { w: .Fill, h: .Fill }, |mut v| {
         // Keyboard shortcuts.
@@ -310,6 +620,11 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods {}, Msg.CenterCamera)
         v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods {}, Msg.ToggleFullscreen)
         v.key(ui.KeyIn.Char { ch: 'g' }, ui.Mods {}, Msg.ToggleGpu)
+        v.key(ui.KeyIn.Space, ui.Mods {}, Msg.TogglePause)
+        v.key(ui.KeyIn.Char { ch: 'h' }, ui.Mods {}, Msg.HoldOrbit)
+        v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods {}, Msg.NextOrbit)
+        v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods {}, Msg.PrevOrbit)
+        v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods {}, Msg.Capture)
         v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.Quit)
 
         // Black canvas, then the rasterized particle field (CPU image or GPU post pass).
@@ -317,11 +632,16 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
         if (!gpu || !gpu_ready) && !image.is_none() {
             v.image("stage", ui.Size { w: s.vp_w, h: s.vp_h }, image)
         }
+        let panel_open = s.show_settings
+        let panel_h = s.vp_h
         v.on_input(|move e| -> ui.Reply<Msg> {
-            if e.kind is .Move {
-                .Send(Msg.Pointer { x: e.x, y: e.y })
-            } else {
-                .Pass
+            if in_panel(panel_open, panel_h, e.x, e.y) { return .Pass }
+            match e.kind {
+                .Move => .Send(Msg.Pointer { x: e.x, y: e.y })
+                .Down { button, .. } => if button is .Left { .Send(Msg.DragStart { x: e.x, y: e.y }) } else { .Pass }
+                .Up { .. } => .Send(Msg.DragEnd)
+                .Wheel { dy, .. } => .Send(Msg.Zoom { dy })
+                _ => .Pass
             }
         })
 
@@ -343,8 +663,13 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
             })
             let label_style = v.style(ui.Style {
                 color: .Some(p.text)
-                font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+                font: ui.Font.sized(13.0, ui.FACE_REGULAR)
             })
+            let value_style = v.style(ui.Style {
+                color: .Some(p.text)
+                font: ui.Font.aligned(12.0, ui.FACE_MONO, .Right)
+            })
+            let divider_style = v.style(ui.Style { bg: .Some(p.panel_border) })
             let muted_style = v.style(ui.Style {
                 color: .Some(p.muted)
                 font: ui.Font.sized(11.0, ui.FACE_REGULAR)
@@ -371,48 +696,88 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
                 color: .Some(p.quit)
                 font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
             })
-            let panel_h = std.f32.max(s.vp_h - 16.0, 160.0)
-            let holder_style = v.style(ui.Style { pad: ui.Insets.all(8.0) })
-            let slider_w = 252.0
+            let panel_h = std.f32.max(s.vp_h - PANEL_MARGIN * 2.0, 160.0)
+            let holder_style = v.style(ui.Style { pad: ui.Insets.all(PANEL_MARGIN) })
+            let slider_w = PANEL_SLIDER_W
 
             v.stack("panel_layer", ui.Box { w: .Fill, h: .Fill, style: holder_style }, |mut v| {
-                v.col("panel", ui.Box { w: .Fixed { pt: 280.0 }, h: .Fixed { pt: panel_h }, gap: 5.0, style: panel_style }, |mut v| {
+                v.col("panel", ui.Box { w: .Fixed { pt: PANEL_W }, h: .Fixed { pt: panel_h }, gap: 5.0, style: panel_style }, |mut v| {
                     v.text("title", "Hopalong Orbits", title_style)
+                    v.rect("title_divider", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: divider_style })
                     v.scroll("body", ui.Box { w: .Fill, h: .Fill, gap: 5.0 }, |mut v| {
                         // ── Simulation ──
                         v.text("sec_sim", "Simulation", section_style)
-                        slider_row(mut v, "speed_lbl", "speed", "Speed", sim_settings.speed / 60.0,
-                            ui.kit.SliderSpec { min: SPEED_MIN / 60.0, max: SPEED_MAX / 60.0, step: 0.25, width: slider_w }, theme, label_style,
+                        let speed_shown = sim_settings.speed / 60.0
+                        slider_row(mut v, "speed_lbl", "speed", "Speed", speed_shown, format_fixed(speed_shown, 2),
+                            ui.kit.SliderSpec { min: SPEED_MIN / 60.0, max: SPEED_MAX / 60.0, step: 0.25, width: slider_w }, theme, label_style, value_style,
                             |value| Msg.SetSpeed { value })
-                        slider_row(mut v, "rot_lbl", "rot", "Rotation Speed", (sim_settings.rotation_speed * -2000.0) / 60.0,
-                            ui.kit.SliderSpec { min: (ROTATION_MAX * -2000.0) / 60.0, max: (ROTATION_MIN * -2000.0) / 60.0, step: 1.0, width: slider_w }, theme, label_style,
+                        let rot_shown = (sim_settings.rotation_speed * -2000.0) / 60.0
+                        slider_row(mut v, "rot_lbl", "rot", "Rotation Speed", rot_shown, format_fixed(rot_shown, 0),
+                            ui.kit.SliderSpec { min: (ROTATION_MAX * -2000.0) / 60.0, max: (ROTATION_MIN * -2000.0) / 60.0, step: 1.0, width: slider_w }, theme, label_style, value_style,
                             |value| Msg.SetRotation { value })
+                        ui.kit.checkbox(mut v, "paused", "Pause Simulation (Space)",
+                            if s.sim.paused { .Checked } else { .Unchecked }, Msg.TogglePause, theme)
+                        ui.kit.checkbox(mut v, "hold_orbit", "Hold Orbit (H)",
+                            if s.sim.hold_orbit { .Checked } else { .Unchecked }, Msg.HoldOrbit, theme)
+                        v.row("orbit_nav", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }, |mut v| {
+                            v.button_box("prev_orbit", "Previous Orbit (P)", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.PrevOrbit)
+                            v.button_box("next_orbit", "Next Orbit (N)", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.NextOrbit)
+                        })
+
+                        // ── Orbit ──
+                        v.text("sec_orbit", "Orbit", section_style)
+                        v.row("formula_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
+                            v.text("formula_lbl", "Formula", label_style)
+                            v.text("formula_val", s.sim.formula.label(), value_style)
+                        })
+                        ui.kit.segments(mut v, "formula", ["Sqrt", "Root4", "Log"], s.sim.formula.index(), slider_w, theme,
+                            |index| Msg.SetFormula { index })
+                        let op = s.sim.orbit_params
+                        slider_row(mut v, "orbit_a_lbl", "orbit_a", "a", op.a, format_fixed(op.a, 2),
+                            ui.kit.SliderSpec { min: A_RANGE_LO, max: A_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
+                            |value| Msg.SetOrbitParam { which: 0, value })
+                        slider_row(mut v, "orbit_b_lbl", "orbit_b", "b", op.b, format_fixed(op.b, 2),
+                            ui.kit.SliderSpec { min: B_RANGE_LO, max: B_RANGE_HI, step: 0.01, width: slider_w }, theme, label_style, value_style,
+                            |value| Msg.SetOrbitParam { which: 1, value })
+                        slider_row(mut v, "orbit_c_lbl", "orbit_c", "c", op.c, format_fixed(op.c, 2),
+                            ui.kit.SliderSpec { min: C_RANGE_LO, max: C_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
+                            |value| Msg.SetOrbitParam { which: 2, value })
+                        slider_row(mut v, "orbit_d_lbl", "orbit_d", "d", op.d, format_fixed(op.d, 2),
+                            ui.kit.SliderSpec { min: D_RANGE_LO, max: D_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
+                            |value| Msg.SetOrbitParam { which: 3, value })
+                        slider_row(mut v, "orbit_e_lbl", "orbit_e", "e", op.e, format_fixed(op.e, 2),
+                            ui.kit.SliderSpec { min: E_RANGE_LO, max: E_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
+                            |value| Msg.SetOrbitParam { which: 4, value })
 
                         // ── Camera ──
                         v.text("sec_cam", "Camera", section_style)
-                        slider_row(mut v, "fov_lbl", "fov", "Field of View", sim_settings.camera_fov,
-                            ui.kit.SliderSpec { min: FOV_MIN, max: FOV_MAX, step: 1.0, width: slider_w }, theme, label_style,
+                        slider_row(mut v, "fov_lbl", "fov", "Field of View", sim_settings.camera_fov, format_fov(sim_settings.camera_fov),
+                            ui.kit.SliderSpec { min: FOV_MIN, max: FOV_MAX, step: 1.0, width: slider_w }, theme, label_style, value_style,
                             |value| Msg.SetFov { value })
                         ui.kit.checkbox(mut v, "mouse_locked", "Mouse Locked",
                             if sim_settings.mouse_locked { .Checked } else { .Unchecked },
                             Msg.ToggleMouseLock, theme)
-                        let is_centered = sim_settings.mouse_locked
-                            && std.f32.abs(camera_x) < 1.0
-                            && std.f32.abs(camera_y) < 1.0
+                        v.text("mouse_hint", if sim_settings.mouse_locked {
+                            "Mouse lock on: pointer is ignored. Drag or wheel works."
+                        } else {
+                            "Mouse lock off: pointer and drag steer the camera."
+                        }, muted_style)
+                        let is_centered = std.f32.abs(camera_x) < 1.0 && std.f32.abs(camera_y) < 1.0
                         ui.kit.checkbox(mut v, "center_cam", "Center Camera",
                             if is_centered { .Checked } else { .Unchecked },
-                            Msg.ToggleCenter, theme)
+                            Msg.CenterCamera, theme)
+                        v.text("camera_hint", "Drag to pan. Scroll to zoom.", muted_style)
 
                         // ── Particles ──
                         v.text("sec_particles", "Particles", section_style)
-                        slider_row(mut v, "pts_lbl", "points", "Points per Subset (thousands)", shown_points.to_f32() / 1000.0,
-                            ui.kit.SliderSpec { min: POINTS_MIN.to_f32() / 1000.0, max: POINTS_MAX.to_f32() / 1000.0, step: 1.0, width: slider_w }, theme, label_style,
+                        slider_row(mut v, "pts_lbl", "points", "Points per Subset", shown_points.to_f32() / 1000.0, format_points_k(shown_points),
+                            ui.kit.SliderSpec { min: POINTS_MIN.to_f32() / 1000.0, max: POINTS_MAX.to_f32() / 1000.0, step: 1.0, width: slider_w }, theme, label_style, value_style,
                             |value| Msg.SetPointsK { value })
-                        slider_row(mut v, "subsets_lbl", "subsets", "Subset Count", shown_subsets.to_f32(),
-                            ui.kit.SliderSpec { min: SUBSETS_MIN.to_f32(), max: SUBSETS_MAX.to_f32(), step: 1.0, width: slider_w }, theme, label_style,
+                        slider_row(mut v, "subsets_lbl", "subsets", "Subset Count", shown_subsets.to_f32(), "$shown_subsets",
+                            ui.kit.SliderSpec { min: SUBSETS_MIN.to_f32(), max: SUBSETS_MAX.to_f32(), step: 1.0, width: slider_w }, theme, label_style, value_style,
                             |value| Msg.SetSubsets { value })
-                        slider_row(mut v, "levels_lbl", "levels", "Level Count", shown_levels.to_f32(),
-                            ui.kit.SliderSpec { min: LEVELS_MIN.to_f32(), max: LEVELS_MAX.to_f32(), step: 1.0, width: slider_w }, theme, label_style,
+                        slider_row(mut v, "levels_lbl", "levels", "Level Count", shown_levels.to_f32(), "$shown_levels",
+                            ui.kit.SliderSpec { min: LEVELS_MIN.to_f32(), max: LEVELS_MAX.to_f32(), step: 1.0, width: slider_w }, theme, label_style, value_style,
                             |value| Msg.SetLevels { value })
                         v.text("total", "Total: ${format_number(total)}", muted_style)
 
@@ -425,22 +790,31 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
 
                         // ── Actions ──
                         v.button_box("reset", "Reset Defaults", .Fill, .Fixed { pt: 28.0 }, reset_style, Msg.ResetDefaults)
+                        v.button_box("screenshot", "Screenshot (S)", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.Capture)
+                        v.row("preset_row", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }, |mut v| {
+                            v.button_box("copy_preset", "Copy Preset", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.CopyPreset)
+                            v.button_box("paste_preset", "Paste Preset", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.PastePreset)
+                        })
+                        if s.status.len() > 0 {
+                            v.text("status", s.status, muted_style)
+                        }
                         v.button_box("quit", "Quit", .Fill, .Fixed { pt: 24.0 }, quit_style, Msg.Quit)
 
                         // ── Keyboard Shortcuts ──
                         v.text("sec_keys", "Keyboard Shortcuts", section_style)
-                        let shortcuts: [str; 8] = [
-                            "Tab  Toggle this panel",
-                            "Up / Down  Adjust speed",
-                            "Left / Right  Adjust rotation",
-                            "L  Lock mouse",
-                            "C  Centre + lock",
-                            "R  Reset defaults",
-                            "F  Toggle fullscreen",
-                            "Q  Quit",
-                        ]
-                        for i in 0..shortcuts.len() {
-                            v.text("shortcut_${i}", shortcuts[i], accent_style)
+                        ui.kit.checkbox(mut v, "show_shortcuts", "Show Shortcuts",
+                            if s.show_shortcuts { .Checked } else { .Unchecked }, Msg.ToggleShortcuts, theme)
+                        if s.show_shortcuts {
+                            let shortcuts = shortcut_list()
+                            let rows = (shortcuts.len() + 1) / 2
+                            for r in 0..rows {
+                                v.row("shortcut_row_${r}", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+                                    v.text("shortcut_l_${r}", shortcuts[r], accent_style)
+                                    let ri = r + rows
+                                    let right = if ri < shortcuts.len() { shortcuts[ri] } else { "" }
+                                    v.text("shortcut_r_${r}", right, accent_style)
+                                })
+                            }
                         }
                     })
                 })
@@ -457,9 +831,10 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
                 bg: .Some(p.fps_bg)
                 radius: 5.0
             })
-            v.row("fps_row", ui.Box { w: .Fill, h: .Hug, justify: .End, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 10.0, right: 14.0, bottom: 0.0 } }) }, |mut v| {
-                v.stack("fps_pill", ui.Box { w: .Fixed { pt: 78.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, style: pill_style }, |mut v| {
-                    v.text("fps", "${std.f32.round(s.fps_window.fps()).to_u64()} FPS", fps_style)
+            let pill_w = fps_pill_width(fps_text.len())
+            v.row("fps_row", ui.Box { w: .Fill, h: .Hug, justify: .End, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: FPS_MARGIN_TOP, right: FPS_MARGIN_RIGHT, bottom: 0.0 } }) }, |mut v| {
+                v.stack("fps_pill", ui.Box { w: .Fixed { pt: pill_w }, h: .Fixed { pt: FPS_PILL_H }, align: .Center, justify: .Center, style: pill_style }, |mut v| {
+                    v.text("fps", fps_text, fps_style)
                 })
             })
         }
@@ -468,16 +843,38 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
 
 // ── Event loop ─────────────────────────────────────────────────────────────────
 
-pub fn run(start_gpu: bool) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemeProbe, std.tasks.Tasks, GpuParticles } {
-    let dark = system_is_dark()
-    let first_theme = if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+pub fn run(opts: CliOptions) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemeProbe, std.tasks.Tasks, GpuParticles, std.sys.Stdio, std.sys.Fs } {
+    let first_theme = system_theme()
+    let dark = first_theme is ui.tokens.Theme.Dark
     let sh = ui.Window.open(1280.0, 720.0, "Hopalong Orbits Visualizer", first_theme, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2u8 }
     defer sh.close()
     let scene = ui.Scene.open<Msg>(128, 1280.0, 720.0)
-    let state = AppState.new()
+    let seed = if opts.seed is .Some(s) {
+        s
+    } else {
+        let timer = std.time.Timer.start()
+        timer.elapsed_ns() ^ 0x9E37_79B9_7F4A_7C15u64
+    }
+    let state = AppState.with_seed(seed)
     state.theme = first_theme
+    let start_gpu = if opts.force_cpu { false } else { opts.force_gpu || gpu_available() }
     state.gpu = start_gpu
+    if opts.preset_path is .Some(path) {
+        let text = std.sys.Fs.read_text(path) catch { _ => "" }
+        if Preset.from_text(text) is .Some(p) {
+            apply_preset(mut state, p)
+        } else {
+            state.status = "Preset load failed"
+        }
+    }
+    let _ = sh.set_theme(state.theme)
+    if state.gpu {
+        let _ = GpuParticles.prewarm()
+    }
+    std.sys.Stdio.eprintln("hopalong seed=${seed} orbit=${state.sim.formula.label()} a=${state.sim.orbit_params.a} b=${state.sim.orbit_params.b} c=${state.sim.orbit_params.c} d=${state.sim.orbit_params.d} e=${state.sim.orbit_params.e} gpu=${state.gpu}")
+    let fixed_dt: f32 = if opts.dt is .Some(d) { d } else { 0.0 }
+    let max_steps: Option<u64> = opts.steps
     let gpu_attached = false
     let gpu_sprite_sent = false
     let text = ui.OutlineText { advance: 8.0 }
@@ -486,14 +883,14 @@ pub fn run(start_gpu: bool) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemePro
     let last_ns = timer.elapsed_ns()
     let frames: u64 = 0
     let open = true
-    let wait_ms: u64 = 6
+    let next_deadline_ns = timer.elapsed_ns() + FRAME_NS
+    let wait_ms = frame_wait_ms(next_deadline_ns, timer.elapsed_ns())
     while open {
         open = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
             sh.poll_inputs(wait_ms, mut into, mut scene, mut state, text)
         }
         if open {
-            let frame_start = timer.elapsed_ns()
             // Follow the desktop appearance; a probe every 30 frames keeps the switch prompt.
             frames += 1
             if frames % 30 == 0 {
@@ -506,8 +903,9 @@ pub fn run(start_gpu: bool) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemePro
                 }
             }
             let now = timer.elapsed_ns()
-            let dt = if now > last_ns { (now - last_ns).to_f32() / 1_000_000_000.0 } else { 0.0 }
+            let wall_dt = if now > last_ns { (now - last_ns).to_f32() / 1_000_000_000.0 } else { 0.0 }
             last_ns = now
+            let dt = if fixed_dt > 0.0 { fixed_dt } else { wall_dt }
             let vp = scene.vp()
             if state.gpu != gpu_attached {
                 if state.gpu {
@@ -534,25 +932,64 @@ pub fn run(start_gpu: bool) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemePro
                 state.gpu_dirty = false
                 scene.invalidate()
             }
-            if state.show_fps {
-                let shown = std.f32.round(state.fps_window.fps()).to_u64()
-                if shown != state.fps_shown {
-                    state.fps_shown = shown
-                    scene.invalidate()
-                }
+            if refresh_fps(mut state, frames) {
+                scene.invalidate()
             }
             let kind = scene.step(state, mut sh, text)
             let present_kind = if kind is ui.engine.FrameKind.Idle { ui.engine.FrameKind.Paint } else { kind }
             let _ = sh.present(mut scene, present_kind, true)
-            // Pace to 60 Hz: a slow frame leaves only a short poll, a fast one waits longer.
-            let work_ms = (timer.elapsed_ns() - frame_start) / 1_000_000
-            if work_ms >= 16 {
-                wait_ms = 1
-            } else if work_ms + 6 >= 16 {
-                wait_ms = 16 - work_ms
-            } else {
-                wait_ms = 6
+            // Preset clipboard actions.
+            if state.preset_copy_requested {
+                state.preset_copy_requested = false
+                let p = Preset.from_app(state)
+                let ok = ui.engine.host_clipboard_write(sh.host_handle(), p.to_text())
+                state.status = if ok { "Preset copied" } else { "Copy failed" }
+                scene.invalidate()
             }
+            if state.preset_paste_requested {
+                state.preset_paste_requested = false
+                match ui.engine.host_clipboard_read(sh.host_handle()) {
+                    .Some(clip) => match Preset.from_text(clip) {
+                        .Some(p) => {
+                            apply_preset(mut state, p)
+                            let _ = sh.set_theme(state.theme)
+                        }
+                        .None => state.status = "Invalid preset"
+                    }
+                    .None => state.status = "Clipboard empty"
+                }
+                scene.invalidate()
+            }
+            // One clean screenshot: CPU encodes the raster directly; GPU hides overlays for one frame.
+            if state.capture_requested {
+                state.capture_requested = false
+                if state.gpu && state.gpu_ready {
+                    let saved_settings = state.show_settings
+                    let saved_fps = state.show_fps
+                    state.show_settings = false
+                    state.show_fps = false
+                    step_frame(mut state, 0.0, vp.w, vp.h, mut sh)
+                    scene.invalidate()
+                    let clean_kind = scene.step(state, mut sh, text)
+                    let _ = sh.present(mut scene, clean_kind, true)
+                    let ok = sh.screenshot(SCREENSHOT_PATH)
+                    state.status = if ok { "Saved hopalong.png" } else { "Screenshot failed" }
+                    state.show_settings = saved_settings
+                    state.show_fps = saved_fps
+                } else {
+                    let _ = capture_cpu(mut state)
+                }
+                scene.invalidate()
+            }
+            // Deterministic runs (`--steps N`) finish after N frames.
+            if max_steps is .Some(n) {
+                if frames >= n { open = false }
+            }
+            // Pace against an absolute 60 Hz deadline; a late frame does not sleep.
+            next_deadline_ns += FRAME_NS
+            let now_end = timer.elapsed_ns()
+            if next_deadline_ns < now_end { next_deadline_ns = now_end }
+            wait_ms = if max_steps is .Some(_) { 0 } else { frame_wait_ms(next_deadline_ns, now_end) }
         }
     }
     if gpu_attached {

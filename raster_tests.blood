@@ -89,3 +89,86 @@ test "rasterizer fills a degenerate buffer" {
         }
     }
 }
+
+test "dense scene accumulates without flat white clipping" {
+    provide { std.tasks.PoolTasks } {
+        let sim = HopalongSim.with_seed(300)
+        sim.settings.points_per_subset = 2000
+        sim.settings.subset_count = 1
+        sim.settings.level_count = 1
+        sim.settings.speed = 0.0
+        sim.settings.rotation_speed = 0.0
+        sim.full_rebuild()
+        let pts: Vec<[f32; 2]> = []
+        for _ in 0..2000u64 { pts.push([0.0, 0.0]) }
+        sim.replace_set_points(0, pts)
+        sim.particle_sets[0].z_rotation = 0.0
+        sim.particle_sets[0].z_position = 0.0
+        sim.particle_sets[0].cached_color = [255u8, 255u8, 255u8, 255u8]
+        sim.camera_z = 750.0
+        let u = build_uniforms(sim, 16.0 / 9.0)
+        let r = Rasterizer.new()
+        r.render(sim, u, 320, 180)
+        let off = (90u64 * 320u64 + 160u64) * 4
+        let center = r.pixels[off]
+        // Tone mapping leaves headroom: dense cores never reach a flat 255 plateau.
+        assert center > 40u8 && center < 255u8
+        assert r.pixels[off + 1] == center && r.pixels[off + 2] == center
+        // The edge falls off to black and the taps produce a gradient, not one flat level.
+        let edge = (90u64 * 320u64 + 160u64 + 20u64) * 4
+        assert r.pixels[edge] < center
+        let levels = [false, false, false, false, false, false, false, false]
+        let distinct: u64 = 0
+        for dx in 0..8u64 {
+            let o = (90u64 * 320u64 + 160u64 + dx) * 4
+            let v = r.pixels[o].to_u64() / 32u64
+            if !levels[v] { levels[v] = true; distinct += 1 }
+        }
+        assert distinct >= 2
+        let white: u64 = 0
+        for y in 80..100u64 {
+            for x in 150..170u64 {
+                let o = (y * 320u64 + x) * 4
+                if r.pixels[o] == 255u8 && r.pixels[o + 1] == 255u8 && r.pixels[o + 2] == 255u8 { white += 1 }
+            }
+        }
+        assert white == 0
+    }
+}
+
+test "bucketed band path matches the pre-bucket golden pixels" {
+    provide { std.tasks.PoolTasks } {
+        let sim = HopalongSim.with_seed(202)
+        let u = build_uniforms(sim, 16.0 / 9.0)
+        let r = Rasterizer.new()
+        r.render(sim, u, 320, 180)
+        let h: u64 = 14695981039346656037u64
+        for b in r.pixels {
+            h = (h ^ b.to_u64()).wrapping_mul(1099511628211u64)
+        }
+        // FNV-1a of the pixels produced by the pre-bucketing band scan for this scene.
+        assert h == 2424161445905499852u64
+        // Reordering by band and chunking projection is pixel-identical on a re-render.
+        r.render(sim, u, 320, 180)
+        let h2: u64 = 14695981039346656037u64
+        for b in r.pixels {
+            h2 = (h2 ^ b.to_u64()).wrapping_mul(1099511628211u64)
+        }
+        assert h2 == h
+    }
+}
+
+test "splat radius scales with buffer height and widens on ultrawide" {
+    let (x720, y720) = splat_radius(1280, 720)
+    assert x720 == 1 && y720 == 1
+    let (x1440, y1440) = splat_radius(2560, 1440)
+    assert x1440 == 2 && y1440 == 2
+    let (xu, yu) = splat_radius(3440, 1440)
+    assert yu == 2 && xu == 3
+    let (xt, yt) = splat_radius(0, 0)
+    assert xt == 1 && yt == 1
+    // A 1440p kernel is the 25-tap case.
+    let s = Sprite.from_png(GALAXY_PNG)
+    let k = s.kernel_weights(2560.0, 1440.0, x1440, y1440)
+    assert k.len() == 25
+}
