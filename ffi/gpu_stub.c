@@ -13,11 +13,11 @@ int32_t hopalong_gpu_set_points(uint64_t set_index, const float *points, uint64_
 int32_t hopalong_gpu_frame(const float *meta, uint64_t meta_len,
                            const float *view_proj, uint64_t vp_len,
                            const float *camera, uint64_t cam_len,
-                           float sprite_size, float fog_density,
+                           float sprite_size, float fog_density, float particle_scale,
                            const float *panel_rect, uint64_t panel_len,
                            const float *fps_rect, uint64_t fps_len,
                            int32_t enabled) {
     (void)meta; (void)meta_len; (void)view_proj; (void)vp_len; (void)camera; (void)cam_len;
-    (void)sprite_size; (void)fog_density; (void)panel_rect; (void)panel_len;
+    (void)sprite_size; (void)fog_density; (void)particle_scale; (void)panel_rect; (void)panel_len;
     (void)fps_rect; (void)fps_len; (void)enabled; return 0;
 }

@@ -293,12 +293,16 @@ static void hopalong_post_pass(void *ctx, void *mtl_device, void *mtl_cmd_buf,
     u.params[3] = scale / (float)factor;
     // Match the CPU splat grid: (2r+1) physical pixels per particle, sampling the same
     // central sprite region as the CPU kernel cells.
-    uint64_t ry = (uint64_t)llround((double)th * 0.00125);
+    double particle_scale = (double)u.params[2];
+    if (!(particle_scale > 0.0) || !isfinite(particle_scale)) { particle_scale = 1.0; }
+    if (particle_scale < 0.5) { particle_scale = 0.5; }
+    if (particle_scale > 2.0) { particle_scale = 2.0; }
+    uint64_t ry = (uint64_t)llround((double)th * 0.00125 * particle_scale);
     if (ry < 1u) { ry = 1u; }
     double wide_base = (double)th * (16.0 / 9.0);
     uint64_t extra = 0u;
     if ((double)tw > wide_base) {
-        extra = (uint64_t)llround(((double)tw - wide_base) * 0.00125);
+        extra = (uint64_t)llround(((double)tw - wide_base) * 0.00125 * particle_scale);
     }
     uint64_t rx = ry + extra;
     double span_px_x = (double)(2u * rx + 1u);
@@ -444,7 +448,7 @@ int32_t hopalong_gpu_set_points(uint64_t set_index, const float *points, uint64_
 int32_t hopalong_gpu_frame(const float *meta, uint64_t meta_len,
                            const float *view_proj, uint64_t vp_len,
                            const float *camera, uint64_t cam_len,
-                           float sprite_size, float fog_density,
+                           float sprite_size, float fog_density, float particle_scale,
                            const float *panel_rect, uint64_t panel_len,
                            const float *fps_rect, uint64_t fps_len,
                            int32_t enabled) {
@@ -507,7 +511,7 @@ int32_t hopalong_gpu_frame(const float *meta, uint64_t meta_len,
     g.u.camera_sprite[3] = sprite_size;
     g.u.params[0] = fog_density;
     g.u.params[1] = pps;
-    g.u.params[2] = 0.0f;
+    g.u.params[2] = particle_scale;
     g.u.params[3] = 1.0f;
     for (int i = 0; i < 4; i++) {
         g.u.panel_rect[i] = panel_rect[i];

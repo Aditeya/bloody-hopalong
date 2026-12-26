@@ -12,7 +12,7 @@ A real-time Barry Martin Hopalong orbit visualizer written in Blood. It is a rem
 - It replicates the orbit across depth levels and color subsets. The default configuration has 7 levels and 7 subsets, with 4000 points for each set (196,000 particles).
 - It moves all particle sets toward the camera. A set that passes the camera goes back to the far end of the tunnel.
 - It generates a new orbit each 3 seconds. Each set accepts the new orbit data when it next goes past the camera.
-- You can edit orbit parameters `a` through `e`, select the formula variant, and adjust brightness, saturation, and fog density in the collapsed Advanced Settings box.
+- You can edit orbit parameters `a` through `e`, select the formula variant, set the automatic orbit interval, and adjust brightness, saturation, fog density, and particle size in the collapsed Advanced Settings box.
 - You can pause the simulation, hold the current orbit, and move to the previous or next orbit. The panel shows the orbit position and the countdown to the next orbit.
 - You can follow the desktop appearance or pin the dark or light theme from the panel, the `T` key, or `--theme`.
 - You can save a clean PNG screenshot and share presets through the clipboard or the `--preset` CLI option.
@@ -88,6 +88,8 @@ mouse_locked=1
 brightness=1
 saturation=0.8
 fog=0.001
+particle_scale=1
+orbit_interval=3
 a=1.25
 b=0.85
 c=10.5
@@ -134,12 +136,12 @@ The settings panel has these controls:
 
 - Speed and rotation speed sliders, with numeric value readouts
 - Pause Simulation, Hold Orbit, Previous Orbit, and Next Orbit controls, with an orbit status line (position and countdown)
-- Advanced Settings: a collapsed box with the formula selector and orbit parameters `a` through `e`, plus Brightness, Saturation, and Fog Density sliders
+- Advanced Settings: a collapsed box with Auto Change (seconds), the formula selector, orbit parameters `a` through `e`, and Brightness, Saturation, Fog Density, and Particle Size sliders
 - Field of view slider, with a numeric value readout
 - Points per subset, subset count, and level count sliders
 - Mouse Locked and Center Camera check boxes with control hints
 - Appearance: System, Dark, or Light theme selector
-- Show FPS Counter and GPU Particles check boxes
+- Show FPS Counter and GPU Particles check boxes, with a renderer status line (GPU or CPU)
 - Reset Defaults, Screenshot, Copy Preset, Paste Preset, and Quit buttons
 - Keyboard Shortcuts, collapsed by default and shown as a compact two-column list
 
@@ -245,15 +247,15 @@ The GPU prototype sends a frame in under 1 µs when no set wraps. Orbit points l
 blood test
 ```
 
-The test suite has 96 tests:
+The test suite has 98 tests:
 
-- 31 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, and look tests
+- 32 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, and timing tests
 - 1 camera-uniform test
-- 8 rasterizer tests, including tone mapping and bucket equality
+- 8 rasterizer tests, including tone mapping, bucket equality, and particle size scaling
 - 6 sprite tests
 - 6 GPU glue tests
 - 6 theme tests, including theme modes
-- 38 application tests, including CLI, pacing, presets, screenshots, determinism, look controls, theme modes, orbit status, and headless Metal frame checks for both themes, the GPU post pass, and half-resolution accumulation
+- 39 application tests, including CLI, pacing, presets, screenshots, determinism, look controls, theme modes, orbit status, renderer status, and headless Metal frame checks for both themes, the GPU post pass, and half-resolution accumulation
 
 ## License
 

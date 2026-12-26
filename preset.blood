@@ -47,6 +47,8 @@ pub fn Preset.to_text(p: Preset) -> str {
     out.push("brightness=${p.settings.brightness}\n")
     out.push("saturation=${p.settings.saturation}\n")
     out.push("fog=${p.settings.fog_density}\n")
+    out.push("particle_scale=${p.settings.particle_scale}\n")
+    out.push("orbit_interval=${p.settings.orbit_interval}\n")
     out.push("a=${p.orbit_params.a}\n")
     out.push("b=${p.orbit_params.b}\n")
     out.push("c=${p.orbit_params.c}\n")
@@ -122,6 +124,12 @@ pub fn Preset.from_text(text: str) -> Option<Preset> {
         } else if key == "fog" {
             let v = preset_f32(val) ?? return .None
             p.settings.fog_density = std.f32.clamp(v, FOG_MIN, FOG_MAX)
+        } else if key == "particle_scale" {
+            let v = preset_f32(val) ?? return .None
+            p.settings.particle_scale = std.f32.clamp(v, PARTICLE_SCALE_MIN, PARTICLE_SCALE_MAX)
+        } else if key == "orbit_interval" {
+            let v = preset_f32(val) ?? return .None
+            p.settings.orbit_interval = std.f32.clamp(v, ORBIT_INTERVAL_MIN, ORBIT_INTERVAL_MAX)
         } else if key == "a" || key == "b" || key == "c" || key == "d" || key == "e" {
             let v = preset_f32(val) ?? return .None
             let cur = p.orbit_params

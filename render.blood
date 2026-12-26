@@ -8,6 +8,7 @@ pub struct Uniforms {
     pub fog_density: f32
     pub points_per_subplot: u32
     pub total_sets: u32
+    pub particle_scale: f32
 }
 
 /// Builds the view-projection and per-frame uniform data for the given aspect ratio.
@@ -23,5 +24,6 @@ pub fn build_uniforms(sim: HopalongSim, aspect: f32) -> Uniforms {
         fog_density: sim.settings.fog_density
         points_per_subplot: sim.settings.points_per_subset.to_u32()
         total_sets: sim.particle_sets.len().to_u32()
+        particle_scale: sim.effective_particle_scale()
     }
 }
