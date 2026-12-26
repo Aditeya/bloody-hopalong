@@ -36,6 +36,7 @@ typedef struct {
     float panel_rect[4];     // x0, y0, x1, y1 in points; inactive when x1 <= x0
     float fps_rect[4];       // x0, y0, x1, y1 in points; inactive when x1 <= x0
     float quad[4];           // x/y = sampled sprite UV fraction, z/w = clip-space NDC span
+    float point[4];          // x/y = UV fraction, z = vertical ratio, w = point size in accum px
 } HopUniforms;
 
 static const char *kShader =
@@ -49,6 +50,7 @@ static const char *kShader =
     "    float4 panel_rect;\n"
     "    float4 fps_rect;\n"
     "    float4 quad;\n"
+    "    float4 point;\n"
     "};\n"
     "\n"
     "struct HopMeta {\n"
@@ -61,7 +63,8 @@ static const char *kShader =
     "\n"
     "struct VOut {\n"
     "    float4 clip_pos [[position]];\n"
-    "    float2 uv;\n"
+    "    float point_size [[point_size]];\n"
+    "    float4 params;\n"
     "    float3 tint;\n"
     "};\n"
     "\n"
@@ -81,13 +84,12 @@ static const char *kShader =
     "}\n"
     "\n"
     "vertex VOut vs_main(uint vid [[vertex_id]],\n"
-    "                    uint iid [[instance_id]],\n"
     "                    constant Uniforms &u [[buffer(0)]],\n"
     "                    device const float2 *orbit [[buffer(1)]],\n"
     "                    device const HopMeta *meta [[buffer(2)]]) {\n"
     "    VOut out;\n"
     "    HopMeta md = meta[0];\n"
-    "    float2 point = orbit[md.orbit_offset + iid];\n"
+    "    float2 point = orbit[md.orbit_offset + vid];\n"
     "    float rx = point.x * md.cos_rotation - point.y * md.sin_rotation;\n"
     "    float ry = point.x * md.sin_rotation + point.y * md.cos_rotation;\n"
     "    float3 world_pos = float3(rx, ry, md.z_position);\n"
@@ -95,18 +97,18 @@ static const char *kShader =
     "    float3 d = world_pos - u.camera_sprite.xyz;\n"
     "    float fog = exp(-u.params.x * length(d));\n"
     "    out.tint = srgb_to_linear(md.color.rgb) * fog * 1.5;\n"
+    "    out.point_size = u.point.w;\n"
+    "    out.params = u.point;\n"
     "    if (clip_center.w <= 0.0001 || fog * 1.5 < 0.002) {\n"
     "        out.clip_pos = float4(2.0, 2.0, 2.0, 1.0);\n"
     "        return out;\n"
     "    }\n"
-    "    float2 qp = QUAD[vid];\n"
-    "    float2 offset = qp * clip_center.w * float2(u.quad.z, u.quad.w);\n"
-    "    out.clip_pos = float4(clip_center.xy + offset, clip_center.z, clip_center.w);\n"
-    "    out.uv = float2(0.5, 0.5) + qp * float2(u.quad.x, u.quad.y);\n"
+    "    out.clip_pos = clip_center;\n"
     "    return out;\n"
     "}\n"
     "\n"
     "fragment float4 fs_main(VOut in [[stage_in]],\n"
+    "                        float2 pc [[point_coord]],\n"
     "                        constant Uniforms &u [[buffer(0)]],\n"
     "                        texture2d<float> sprite [[texture(0)]],\n"
     "                        sampler samp [[sampler(0)]]) {\n"
@@ -115,7 +117,11 @@ static const char *kShader =
     "    if (pr.z > pr.x && pt.x >= pr.x && pt.x <= pr.z && pt.y >= pr.y && pt.y <= pr.w) discard_fragment();\n"
     "    float4 fr = u.fps_rect;\n"
     "    if (fr.z > fr.x && pt.x >= fr.x && pt.x <= fr.z && pt.y >= fr.y && pt.y <= fr.w) discard_fragment();\n"
-    "    float4 tex_color = sprite.sample(samp, in.uv);\n"
+    "    float ratio = in.params.z;\n"
+    "    if (ratio < 1.0 && abs(pc.y - 0.5) > 0.5 * ratio) discard_fragment();\n"
+    "    float2 uv = float2(0.5 + (pc.x - 0.5) * in.params.x,\n"
+    "                       0.5 - ((pc.y - 0.5) / ratio) * in.params.y);\n"
+    "    float4 tex_color = sprite.sample(samp, uv);\n"
     "    if (tex_color.a < 0.02) discard_fragment();\n"
     "    return float4(tex_color.rgb * tex_color.a * in.tint, 1.0);\n"
     "}\n"
@@ -228,13 +234,16 @@ static BOOL hop_build_composite(id<MTLDevice> device, MTLPixelFormat fmt) {
     return YES;
 }
 
-// Half-resolution accumulation above the old 2.45M ceiling keeps 5M particles in 60 Hz.
+// Adaptive accumulation resolution: half above 2M, quarter above 4M, so dense frames
+// (2.45M and 5M particles) stay under the 16.7 ms 60 Hz budget.
 static uint32_t hop_accum_factor(uint32_t total_particles) {
-    return total_particles > 2500000u ? 2u : 1u;
+    if (total_particles > 4000000u) { return 4u; }
+    if (total_particles > 2000000u) { return 2u; }
+    return 1u;
 }
 
 int32_t hopalong_gpu_accum_scale(uint64_t particles) {
-    if (particles > 0xffffffffu) { return 2; }
+    if (particles > 0xffffffffu) { return 4; }
     return (int32_t)hop_accum_factor((uint32_t)particles);
 }
 
@@ -311,6 +320,12 @@ static void hopalong_post_pass(void *ctx, void *mtl_device, void *mtl_cmd_buf,
     u.quad[1] = (float)(span_px_y * 100.0 / (double)th);
     u.quad[2] = (float)(2.0 * span_px_x / (double)tw);
     u.quad[3] = (float)(2.0 * span_px_y / (double)th);
+    u.point[0] = u.quad[0];
+    u.point[1] = u.quad[1];
+    u.point[2] = (float)(span_px_y / span_px_x);
+    double point_px = span_px_x / (double)factor;
+    if (point_px < 1.0) { point_px = 1.0; }
+    u.point[3] = (float)point_px;
 
     // Pass 1: accumulate linear particle light into the half-float offscreen texture.
     MTLRenderPassDescriptor *rpd1 = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -328,7 +343,7 @@ static void hopalong_post_pass(void *ctx, void *mtl_device, void *mtl_cmd_buf,
         [enc setFragmentSamplerState:g.sampler atIndex:0];
         for (uint32_t s = 0; s < g.cfg_sets; s++) {
             [enc setVertexBuffer:g.meta offset:(NSUInteger)s * sizeof(HopMeta) atIndex:2];
-            [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:g.cfg_pps];
+            [enc drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:g.cfg_pps];
         }
         [enc endEncoding];
     }
