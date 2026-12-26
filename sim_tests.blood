@@ -472,3 +472,35 @@ test "wrap_hue normalizes and set_hue_shift refreshes colors" {
     sim.set_hue_shift(std.f32.NAN)
     assert sim.settings.hue_shift == HUE_SHIFT_MIN
 }
+
+test "orbit shape depends only on parameters, formula, and counts" {
+    let params = OrbitParams { a: 6.5, b: 0.9, c: 11.0, d: 3.0, e: 5.5 }
+    let s1 = HopalongSim.with_seed(90)
+    s1.settings.points_per_subset = 300
+    s1.settings.subset_count = 2
+    s1.settings.level_count = 1
+    s1.apply_orbit_params(params, .FourthRoot)
+    let s2 = HopalongSim.with_seed(91)
+    s2.settings.points_per_subset = 300
+    s2.settings.subset_count = 2
+    s2.settings.level_count = 1
+    s2.apply_orbit_params(params, .FourthRoot)
+    assert s1.orbit_subsets.len() == 2 && s2.orbit_subsets.len() == 2
+    for sub in 0..2u64 {
+        for pi in 0..300u64 {
+            assert s1.orbit_subsets[sub][pi][0] == s2.orbit_subsets[sub][pi][0]
+            assert s1.orbit_subsets[sub][pi][1] == s2.orbit_subsets[sub][pi][1]
+        }
+    }
+    // Direct generator also matches for the same parameters and counts.
+    let fixed = generate_orbit_fixed(params, .FourthRoot, 2, 300)
+    assert fixed[1][299][0] == s1.orbit_subsets[1][299][0]
+    assert fixed[1][299][1] == s1.orbit_subsets[1][299][1]
+    // A different formula changes the shape.
+    let other = generate_orbit_fixed(params, .Log, 2, 300)
+    let differs = false
+    for pi in 0..300u64 {
+        if other[0][pi][0] != fixed[0][pi][0] || other[0][pi][1] != fixed[0][pi][1] { differs = true }
+    }
+    assert differs
+}

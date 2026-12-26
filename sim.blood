@@ -271,7 +271,7 @@ pub fn HopalongSim.full_rebuild(mut sim: HopalongSim) {
     let formula = sim.formula
     let subset_count = sim.settings.subset_count
     let points_per_subset = sim.settings.points_per_subset
-    sim.orbit_subsets = generate_orbit_with(mut sim.rng, params, formula, subset_count, points_per_subset)
+    sim.orbit_subsets = generate_orbit_fixed(params, formula, subset_count, points_per_subset)
     sim.hue_values = generate_hues_with(mut sim.rng, subset_count)
     sim.orbit_version = sim.orbit_version.wrapping_add(1)
     sim.particle_sets.clear()
@@ -443,7 +443,7 @@ pub fn HopalongSim.regenerate_orbit(mut sim: HopalongSim) {
     let formula = sim.formula
     let subset_count = sim.settings.subset_count
     let points_per_subset = sim.settings.points_per_subset
-    sim.orbit_subsets = generate_orbit_with(mut sim.rng, params, formula, subset_count, points_per_subset)
+    sim.orbit_subsets = generate_orbit_fixed(params, formula, subset_count, points_per_subset)
     sim.hue_values = generate_hues_with(mut sim.rng, subset_count)
     sim.orbit_version = sim.orbit_version.wrapping_add(1)
     sim.install_baked()
@@ -527,7 +527,7 @@ pub fn HopalongSim.resize_orbit(mut sim: HopalongSim, subset_count: u64, points_
     sim.settings.points_per_subset = pts
     let params = sim.orbit_params
     let formula = sim.formula
-    sim.orbit_subsets = generate_orbit_with(mut sim.rng, params, formula, subs, pts)
+    sim.orbit_subsets = generate_orbit_fixed(params, formula, subs, pts)
     if subs != old_subs || sim.hue_values.len() != subs {
         sim.hue_values = generate_hues_with(mut sim.rng, subs)
     }
@@ -548,7 +548,7 @@ pub fn HopalongSim.apply_orbit_params(mut sim: HopalongSim, params: OrbitParams,
     sim.formula = formula
     let subs = sim.settings.subset_count
     let pts = sim.settings.points_per_subset
-    sim.orbit_subsets = generate_orbit_with(mut sim.rng, clean, formula, subs, pts)
+    sim.orbit_subsets = generate_orbit_fixed(clean, formula, subs, pts)
     if sim.hue_values.len() != subs {
         sim.hue_values = generate_hues_with(mut sim.rng, subs)
     }
@@ -701,6 +701,26 @@ pub fn HopalongSim.build_orbit_data(sim: HopalongSim) -> Vec<[f32; 2]> {
 }
 
 // ── Orbit Generation ───────────────────────────────────────────────────────────
+
+priv fn orbit_shape_seed(params: OrbitParams, formula: OrbitFormula, num_subsets: u64, num_points: u64) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    let vals: [u32; 8] = [
+        params.a.to_bits(), params.b.to_bits(), params.c.to_bits(), params.d.to_bits(), params.e.to_bits(),
+        formula.index().to_u32(), num_subsets.to_u32(), num_points.to_u32(),
+    ]
+    for v in vals {
+        h = (h ^ v.to_u64()).wrapping_mul(0x100000001b3u64)
+    }
+    h
+}
+
+/// Generates an orbit whose shape depends only on the parameters, formula, and counts.
+/// Used by the simulation and presets so equal parameters reproduce equal points.
+pub fn generate_orbit_fixed(params: OrbitParams, formula: OrbitFormula, num_subsets: u64, num_points: u64) -> Vec<Vec<[f32; 2]>> {
+    let clean = params.sanitized()
+    let rng = std.rand.seeded(orbit_shape_seed(clean, formula, num_subsets, num_points))
+    generate_orbit_with(mut rng, clean, formula, num_subsets, num_points)
+}
 
 /// Generates `num_subsets` normalized orbits of `num_points` points each from `seed`.
 pub fn generate_orbit(params: OrbitParams, num_subsets: u64, num_points: u64, seed: u64) -> Vec<Vec<[f32; 2]>> {

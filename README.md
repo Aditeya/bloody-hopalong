@@ -105,7 +105,7 @@ theme_mode=dark
 gpu=1
 ```
 
-`hue_shift` is in turns (-0.5..0.5, shown as -180..180 degrees). `hues` lists one hue in [0, 1) for each subset so a shared preset reproduces the subset colors; the count must not exceed 10. `formula` is `sqrt`, `root4`, or `log`. `theme` is `dark` or `light`. `theme_mode` is `system`, `dark`, or `light`; a preset without `theme_mode` pins the theme given by `theme`. Boolean fields accept `0`, `1`, `true`, or `false`. Import rejects a bad header, syntax errors, non-finite numbers, and invalid enum text. Import clamps all numeric values to their valid ranges, and missing keys keep their default values. Use the saved file with `--preset my.preset`. An explicit `--theme` flag overrides the preset theme.
+`hue_shift` is in turns (-0.5..0.5, shown as -180..180 degrees). `hues` lists one hue in [0, 1) for each subset so a shared preset reproduces the subset colors; the count must not exceed 10. Orbit shape depends only on `a`..`e`, `formula`, `subsets`, and `points`, so a shared preset reproduces the same points under different simulation seeds. `formula` is `sqrt`, `root4`, or `log`. `theme` is `dark` or `light`. `theme_mode` is `system`, `dark`, or `light`; a preset without `theme_mode` pins the theme given by `theme`. Boolean fields accept `0`, `1`, `true`, or `false`. Import rejects a bad header, syntax errors, non-finite numbers, and invalid enum text. Import clamps all numeric values to their valid ranges, and missing keys keep their default values. Use the saved file with `--preset my.preset`. An explicit `--theme` flag overrides the preset theme.
 
 ### Screenshots
 
@@ -251,9 +251,9 @@ The GPU prototype sends a frame in 0–1 µs when no set wraps. Orbit points liv
 blood test
 ```
 
-The test suite has 106 tests:
+The test suite has 107 tests:
 
-- 33 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, hue, timing, and reset tests
+- 34 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, hue, determinism, timing, and reset tests
 - 1 camera-uniform test
 - 8 rasterizer tests, including tone mapping, bucket equality, and particle size scaling
 - 6 sprite tests
