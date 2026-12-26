@@ -8,6 +8,7 @@ pub struct Preset {
     pub settings: SimSettings
     pub orbit_params: OrbitParams
     pub formula: OrbitFormula
+    pub hues: Vec<f32>
     pub theme: ui.tokens.Theme
     pub theme_mode: ThemeMode
     pub gpu: bool
@@ -18,6 +19,7 @@ pub fn Preset.default() -> Preset {
         settings: SimSettings {}
         orbit_params: OrbitParams {}
         formula: .Sqrt
+        hues: []
         theme: .Dark
         theme_mode: .Dark
         gpu: false
@@ -29,6 +31,7 @@ pub fn Preset.from_app(s: AppState) -> Preset {
         settings: s.sim.settings
         orbit_params: s.sim.orbit_params
         formula: s.sim.formula
+        hues: s.sim.hue_values.clone()
         theme: s.theme
         theme_mode: s.theme_mode
         gpu: s.gpu
@@ -57,6 +60,15 @@ pub fn Preset.to_text(p: Preset) -> str {
     out.push("d=${p.orbit_params.d}\n")
     out.push("e=${p.orbit_params.e}\n")
     out.push("formula=${p.formula.label()}\n")
+    if p.hues.len() > 0 {
+        let hue_line = "hues="
+        for i in 0..p.hues.len() {
+            if i > 0 { hue_line.push(",") }
+            hue_line.push("${p.hues[i]}")
+        }
+        hue_line.push("\n")
+        out.push(hue_line)
+    }
     out.push("theme=${if p.theme is .Dark { "dark" } else { "light" }}\n")
     out.push("theme_mode=${p.theme_mode.label()}\n")
     out.push("gpu=${if p.gpu { "1" } else { "0" }}\n")
@@ -72,6 +84,17 @@ priv fn preset_f32(s: str) -> Option<f32> {
 priv fn preset_u64(s: str) -> Option<u64> {
     let v = std.num.parse_u64(s) catch { _ => { return .None } }
     .Some(v)
+}
+
+priv fn preset_hues(s: str) -> Option<Vec<f32>> {
+    let parts = std.text.split(s, ",")
+    if parts.len() == 0 || parts.len() > SUBSETS_MAX { return .None }
+    let out = Vec.with_capacity<f32>(parts.len())
+    for part in parts {
+        let v = preset_f32(std.text.trim(part)) ?? return .None
+        out.push(wrap_hue(v))
+    }
+    .Some(move out)
 }
 
 priv fn preset_bool(s: str) -> Option<bool> {
@@ -150,6 +173,11 @@ pub fn Preset.from_text(text: str) -> Option<Preset> {
                 .Some(f) => p.formula = f
                 .None => return .None
             }
+        } else if key == "hues" {
+            match preset_hues(val) {
+                .Some(h) => p.hues = move h
+                .None => return .None
+            }
         } else if key == "theme" {
             if val == "dark" { p.theme = .Dark } else if val == "light" { p.theme = .Light } else { return .None }
         } else if key == "theme_mode" {
@@ -179,6 +207,9 @@ pub fn apply_preset(mut s: AppState, p: Preset) {
     let mouse_locked = p.settings.mouse_locked
     s.sim.settings = p.settings
     s.sim.apply_orbit_params(p.orbit_params, p.formula)
+    if p.hues.len() == p.settings.subset_count {
+        s.sim.set_hues(p.hues.clone())
+    }
     s.sim.settings.mouse_locked = mouse_locked
     s.theme = p.theme
     s.theme_mode = p.theme_mode

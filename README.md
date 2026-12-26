@@ -93,6 +93,7 @@ fog=0.001
 particle_scale=1
 orbit_interval=3
 hue_shift=0
+hues=0.12,0.48,0.73,0.31,0.92,0.05,0.61
 a=1.25
 b=0.85
 c=10.5
@@ -104,7 +105,7 @@ theme_mode=dark
 gpu=1
 ```
 
-`hue_shift` is in turns (-0.5..0.5, shown as -180..180 degrees). `formula` is `sqrt`, `root4`, or `log`. `theme` is `dark` or `light`. `theme_mode` is `system`, `dark`, or `light`; a preset without `theme_mode` pins the theme given by `theme`. Boolean fields accept `0`, `1`, `true`, or `false`. Import rejects a bad header, syntax errors, non-finite numbers, and invalid enum text. Import clamps all numeric values to their valid ranges, and missing keys keep their default values. Use the saved file with `--preset my.preset`. An explicit `--theme` flag overrides the preset theme.
+`hue_shift` is in turns (-0.5..0.5, shown as -180..180 degrees). `hues` lists one hue in [0, 1) for each subset so a shared preset reproduces the subset colors; the count must not exceed 10. `formula` is `sqrt`, `root4`, or `log`. `theme` is `dark` or `light`. `theme_mode` is `system`, `dark`, or `light`; a preset without `theme_mode` pins the theme given by `theme`. Boolean fields accept `0`, `1`, `true`, or `false`. Import rejects a bad header, syntax errors, non-finite numbers, and invalid enum text. Import clamps all numeric values to their valid ranges, and missing keys keep their default values. Use the saved file with `--preset my.preset`. An explicit `--theme` flag overrides the preset theme.
 
 ### Screenshots
 
@@ -250,7 +251,7 @@ The GPU prototype sends a frame in 0–1 µs when no set wraps. Orbit points liv
 blood test
 ```
 
-The test suite has 104 tests:
+The test suite has 105 tests:
 
 - 33 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, hue, timing, and reset tests
 - 1 camera-uniform test
@@ -258,7 +259,7 @@ The test suite has 104 tests:
 - 6 sprite tests
 - 6 GPU glue tests
 - 6 theme tests, including theme modes
-- 44 application tests, including CLI help/version, pacing, presets, file save/load, screenshots, determinism, look controls, theme modes, orbit status, renderer status, reset, and headless Metal frame checks for both themes, the GPU post pass, and adaptive-resolution accumulation
+- 45 application tests, including CLI help/version, pacing, presets, file save/load, screenshots, determinism, look controls, theme modes, orbit status, renderer status, reset, and headless Metal frame checks for both themes, the GPU post pass, and adaptive-resolution accumulation
 
 ## License
 

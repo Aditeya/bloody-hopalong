@@ -478,7 +478,7 @@ priv fn HopalongSim.restore_history(mut sim: HopalongSim, idx: u64) {
     let hues = sim.orbit_history[idx].hues.clone()
     sim.orbit_params = params
     sim.orbit_subsets = move subsets
-    sim.hue_values = move hues
+    sim.hue_values = hues.clone()
     sim.orbit_version = sim.orbit_version.wrapping_add(1)
     sim.install_baked()
     for ps in mut sim.particle_sets {
@@ -549,6 +549,9 @@ pub fn HopalongSim.apply_orbit_params(mut sim: HopalongSim, params: OrbitParams,
     let subs = sim.settings.subset_count
     let pts = sim.settings.points_per_subset
     sim.orbit_subsets = generate_orbit_with(mut sim.rng, clean, formula, subs, pts)
+    if sim.hue_values.len() != subs {
+        sim.hue_values = generate_hues_with(mut sim.rng, subs)
+    }
     sim.orbit_version = sim.orbit_version.wrapping_add(1)
     sim.particle_sets.clear()
     sim.install_baked()
@@ -566,6 +569,22 @@ pub fn HopalongSim.refresh_colors(mut sim: HopalongSim) {
     let shift = std.f32.clamp(sim.settings.hue_shift, HUE_SHIFT_MIN, HUE_SHIFT_MAX)
     for ps in mut sim.particle_sets {
         ps.cached_color = hsv_to_rgba_u8(wrap_hue(ps.hue + shift), sat, bright)
+    }
+}
+
+/// Replaces the subset hue palette (one hue per subset) and refreshes particle colors.
+pub fn HopalongSim.set_hues(mut sim: HopalongSim, hues: Vec<f32>) {
+    if hues.len() != sim.settings.subset_count { return }
+    sim.hue_values = hues.clone()
+    for ps in mut sim.particle_sets {
+        let idx = ps.subset_index
+        if idx < sim.hue_values.len() {
+            ps.hue = sim.hue_values[idx]
+            ps.cached_color = hsv_to_rgba_u8(wrap_hue(ps.hue + sim.settings.hue_shift), sim.settings.saturation, sim.settings.brightness)
+        }
+    }
+    if sim.history_pos < sim.orbit_history.len() {
+        sim.orbit_history[sim.history_pos].hues = sim.hue_values.clone()
     }
 }
 

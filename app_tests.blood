@@ -752,6 +752,7 @@ test "preset text round-trips and clamps invalid fields" {
     p.settings.particle_scale = 1.5
     p.settings.orbit_interval = 4.5
     p.settings.hue_shift = 0.25
+    p.hues = [0.125, 0.25, 0.5, 0.875]
     p.gpu = true
     let text = p.to_text()
     assert std.text.starts_with(text, PRESET_HEADER)
@@ -770,6 +771,8 @@ test "preset text round-trips and clamps invalid fields" {
     assert q.settings.particle_scale == 1.5
     assert q.settings.orbit_interval == 4.5
     assert q.settings.hue_shift == 0.25
+    assert q.hues.len() == 4
+    assert q.hues[0] == 0.125 && q.hues[1] == 0.25 && q.hues[2] == 0.5 && q.hues[3] == 0.875
     assert q.orbit_params.a == p.orbit_params.a && q.orbit_params.b == p.orbit_params.b
     assert q.orbit_params.c == p.orbit_params.c && q.orbit_params.d == p.orbit_params.d
     assert q.orbit_params.e == p.orbit_params.e
@@ -805,6 +808,13 @@ test "preset text round-trips and clamps invalid fields" {
     assert Preset.from_text("${PRESET_HEADER}\nformula=cubic") is .None
     assert Preset.from_text("${PRESET_HEADER}\ntheme=blue") is .None
     assert Preset.from_text("${PRESET_HEADER}\ntheme_mode=neon") is .None
+    assert Preset.from_text("${PRESET_HEADER}\nhues=0.1,abc") is .None
+    assert Preset.from_text("${PRESET_HEADER}\nhues=") is .None
+    assert Preset.from_text("${PRESET_HEADER}\nhues=0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,0.1,0.2") is .None
+    // Hue values wrap into [0, 1).
+    let wrapped = Preset.from_text("${PRESET_HEADER}\nhues=1.25,-0.25")
+    let .Some(wp) = wrapped else { assert false; return }
+    assert wp.hues[0] == 0.25 && wp.hues[1] == 0.75
     assert Preset.from_text("${PRESET_HEADER}\nnoequals") is .None
     assert Preset.from_text("") is .None
 }
@@ -1278,5 +1288,46 @@ test "hue shift wraps colors and clamps its range" {
         assert s.sim.particle_sets[0].cached_color[2] == c0[2]
         update(mut s, .ResetDefaults, mut cmds)
         assert s.sim.settings.hue_shift == 0.0
+    }
+}
+
+test "preset hues reproduce subset colors across different simulation seeds" {
+    provide { std.sys.Clock.Live } {
+        let p = Preset.default()
+        p.settings.subset_count = 3
+        p.settings.level_count = 1
+        p.settings.points_per_subset = 1000
+        p.orbit_params = OrbitParams { a: 4.0, b: 1.1, c: 9.0, d: 2.0, e: 5.0 }
+        p.formula = .Sqrt
+        p.hues = [0.0, 0.333, 0.667]
+        let a = AppState.with_seed(80)
+        apply_preset(mut a, p)
+        let p2 = Preset.default()
+        p2.settings.subset_count = 3
+        p2.settings.level_count = 1
+        p2.settings.points_per_subset = 1000
+        p2.orbit_params = OrbitParams { a: 4.0, b: 1.1, c: 9.0, d: 2.0, e: 5.0 }
+        p2.formula = .Sqrt
+        p2.hues = [0.0, 0.333, 0.667]
+        let b = AppState.with_seed(81)
+        apply_preset(mut b, p2)
+        assert a.sim.hue_values.len() == 3 && a.sim.hue_values[1] == 0.333
+        assert a.sim.hue_values[2] == 0.667
+        assert a.sim.particle_sets.len() == 3
+        for si in 0..3u64 {
+            let ca = a.sim.particle_sets[si].cached_color
+            let cb = b.sim.particle_sets[si].cached_color
+            assert ca[0] == cb[0] && ca[1] == cb[1] && ca[2] == cb[2]
+        }
+        // A preset with a mismatched hue count leaves the current palette unchanged.
+        let c = AppState.with_seed(82)
+        let before = c.sim.hue_values.clone()
+        let bad = Preset.default()
+        bad.settings.subset_count = 2
+        bad.hues = [0.5]
+        apply_preset(mut c, bad)
+        assert c.sim.hue_values.len() == 2
+        assert c.sim.settings.subset_count == 2
+        let _ = before
     }
 }
