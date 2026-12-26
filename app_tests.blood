@@ -1228,3 +1228,28 @@ test "cli help, version, and usage text cover every flag" {
     assert std.text.contains(usage, "--version")
     assert std.text.contains(usage, APP_VERSION)
 }
+
+test "orbit status refreshes at 4 Hz only while the panel is open and changed" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.with_seed(70)
+        s.show_settings = false
+        s.sim.regen_timer = 1.0
+        assert !refresh_orbit_status(mut s, 15)
+        s.show_settings = true
+        assert refresh_orbit_status(mut s, 15)
+        assert s.orbit_status_shown == orbit_status(s.sim)
+        // Same frame index later: no change.
+        assert !refresh_orbit_status(mut s, 15)
+        // Mid-interval frame: no refresh.
+        s.sim.regen_timer = 2.0
+        assert !refresh_orbit_status(mut s, 16)
+        // Next due frame with a new countdown value refreshes.
+        assert refresh_orbit_status(mut s, 30)
+        assert s.orbit_status_shown == orbit_status(s.sim)
+        assert std.text.contains(s.orbit_status_shown, "1.0s")
+        // Pausing changes the text and refreshes on the next due frame.
+        s.sim.paused = true
+        assert refresh_orbit_status(mut s, 45)
+        assert std.text.contains(s.orbit_status_shown, "paused")
+    }
+}
