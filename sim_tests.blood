@@ -452,3 +452,23 @@ test "effective orbit interval and particle scale guard and clamp" {
     assert sim.orbit_version == v0 + 1
     assert sim.regen_timer == 0.0
 }
+
+test "wrap_hue normalizes and set_hue_shift refreshes colors" {
+    assert std.f32.abs(wrap_hue(0.25) - 0.25) < 0.0001
+    assert std.f32.abs(wrap_hue(1.25) - 0.25) < 0.0001
+    assert std.f32.abs(wrap_hue(-0.25) - 0.75) < 0.0001
+    assert std.f32.abs(wrap_hue(-1.5) - 0.5) < 0.0001
+    assert wrap_hue(std.f32.NAN) == 0.0
+    let sim = HopalongSim.with_seed(72)
+    let c0 = sim.particle_sets[0].cached_color
+    sim.set_hue_shift(0.5)
+    assert sim.settings.hue_shift == 0.5
+    let c1 = sim.particle_sets[0].cached_color
+    assert c1[0] != c0[0] || c1[1] != c0[1] || c1[2] != c0[2]
+    sim.set_hue_shift(99.0)
+    assert sim.settings.hue_shift == HUE_SHIFT_MAX
+    sim.set_hue_shift(-99.0)
+    assert sim.settings.hue_shift == HUE_SHIFT_MIN
+    sim.set_hue_shift(std.f32.NAN)
+    assert sim.settings.hue_shift == HUE_SHIFT_MIN
+}

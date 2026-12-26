@@ -5,7 +5,7 @@ It has a parallel CPU rasterizer and a Metal GPU post pass for macOS.
 
 ## Commands
 
-- `blood check` and `blood test` after edits (102 tests).
+- `blood check` and `blood test` after edits (104 tests).
 - `blood build` writes `./bloody_hopalong`.
 - `./bloody_hopalong --bench` runs the benchmark (percentiles, CPU band sweep, GPU particle sweep to 5M).
 - Deterministic headless run: `./bloody_hopalong --cpu --seed 42 --steps 5 --dt 0.016 --headless-render out.png`.

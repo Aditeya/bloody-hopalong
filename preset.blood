@@ -50,6 +50,7 @@ pub fn Preset.to_text(p: Preset) -> str {
     out.push("fog=${p.settings.fog_density}\n")
     out.push("particle_scale=${p.settings.particle_scale}\n")
     out.push("orbit_interval=${p.settings.orbit_interval}\n")
+    out.push("hue_shift=${p.settings.hue_shift}\n")
     out.push("a=${p.orbit_params.a}\n")
     out.push("b=${p.orbit_params.b}\n")
     out.push("c=${p.orbit_params.c}\n")
@@ -131,6 +132,9 @@ pub fn Preset.from_text(text: str) -> Option<Preset> {
         } else if key == "orbit_interval" {
             let v = preset_f32(val) ?? return .None
             p.settings.orbit_interval = std.f32.clamp(v, ORBIT_INTERVAL_MIN, ORBIT_INTERVAL_MAX)
+        } else if key == "hue_shift" {
+            let v = preset_f32(val) ?? return .None
+            p.settings.hue_shift = std.f32.clamp(v, HUE_SHIFT_MIN, HUE_SHIFT_MAX)
         } else if key == "a" || key == "b" || key == "c" || key == "d" || key == "e" {
             let v = preset_f32(val) ?? return .None
             let cur = p.orbit_params

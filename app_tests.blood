@@ -751,6 +751,7 @@ test "preset text round-trips and clamps invalid fields" {
     p.settings.fog_density = 0.0015
     p.settings.particle_scale = 1.5
     p.settings.orbit_interval = 4.5
+    p.settings.hue_shift = 0.25
     p.gpu = true
     let text = p.to_text()
     assert std.text.starts_with(text, PRESET_HEADER)
@@ -768,6 +769,7 @@ test "preset text round-trips and clamps invalid fields" {
     assert q.settings.fog_density == 0.0015
     assert q.settings.particle_scale == 1.5
     assert q.settings.orbit_interval == 4.5
+    assert q.settings.hue_shift == 0.25
     assert q.orbit_params.a == p.orbit_params.a && q.orbit_params.b == p.orbit_params.b
     assert q.orbit_params.c == p.orbit_params.c && q.orbit_params.d == p.orbit_params.d
     assert q.orbit_params.e == p.orbit_params.e
@@ -777,7 +779,7 @@ test "preset text round-trips and clamps invalid fields" {
     assert q.gpu
 
     // Out-of-range values clamp; missing fields keep defaults.
-    let loose = "${PRESET_HEADER}\nspeed=99999\nfov=-5\npoints=999999\nsubsets=0\nlevels=99\nb=100\nc=-100\nbrightness=99\nsaturation=-5\nfog=99\nparticle_scale=99\norbit_interval=0.1\ntheme=light\nformula=log\n"
+    let loose = "${PRESET_HEADER}\nspeed=99999\nfov=-5\npoints=999999\nsubsets=0\nlevels=99\nb=100\nc=-100\nbrightness=99\nsaturation=-5\nfog=99\nparticle_scale=99\norbit_interval=0.1\nhue_shift=9\ntheme=light\nformula=log\n"
     let .Some(c) = Preset.from_text(loose) else { assert false; return }
     assert c.settings.speed == SPEED_MAX
     assert c.settings.camera_fov == FOV_MIN
@@ -789,6 +791,7 @@ test "preset text round-trips and clamps invalid fields" {
     assert c.settings.fog_density == FOG_MAX
     assert c.settings.particle_scale == PARTICLE_SCALE_MAX
     assert c.settings.orbit_interval == ORBIT_INTERVAL_MIN
+    assert c.settings.hue_shift == HUE_SHIFT_MAX
     assert c.orbit_params.b == B_RANGE_HI && c.orbit_params.c == C_RANGE_LO
     assert c.formula is .Log
     assert c.settings.rotation_speed == DEFAULT_ROTATION_SPEED
@@ -1251,5 +1254,29 @@ test "orbit status refreshes at 4 Hz only while the panel is open and changed" {
         s.sim.paused = true
         assert refresh_orbit_status(mut s, 45)
         assert std.text.contains(s.orbit_status_shown, "paused")
+    }
+}
+
+test "hue shift wraps colors and clamps its range" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.with_seed(71)
+        let cmds = ui.Cmds.new<Msg>()
+        let c0 = s.sim.particle_sets[0].cached_color
+        update(mut s, .SetHueShift { value: 0.25 }, mut cmds)
+        assert s.sim.settings.hue_shift == 0.25
+        let c1 = s.sim.particle_sets[0].cached_color
+        assert c1[0] != c0[0] || c1[1] != c0[1] || c1[2] != c0[2]
+        update(mut s, .SetHueShift { value: 99.0 }, mut cmds)
+        assert s.sim.settings.hue_shift == HUE_SHIFT_MAX
+        update(mut s, .SetHueShift { value: -99.0 }, mut cmds)
+        assert s.sim.settings.hue_shift == HUE_SHIFT_MIN
+        update(mut s, .SetHueShift { value: std.f32.NAN }, mut cmds)
+        assert s.sim.settings.hue_shift == HUE_SHIFT_MIN
+        update(mut s, .SetHueShift { value: 0.0 }, mut cmds)
+        assert s.sim.particle_sets[0].cached_color[0] == c0[0]
+        assert s.sim.particle_sets[0].cached_color[1] == c0[1]
+        assert s.sim.particle_sets[0].cached_color[2] == c0[2]
+        update(mut s, .ResetDefaults, mut cmds)
+        assert s.sim.settings.hue_shift == 0.0
     }
 }
