@@ -1,6 +1,7 @@
 /// GPU particle prototype glue: Metal post-pass FFI, frame packing, and sprite upload.
-/// The Metal side lives in `ffi/gpu_mac.m` and ports `particle.wgsl` (instanced billboards,
-/// storage buffers, additive galaxy sprite). Other targets use `ffi/gpu_stub.c`.
+/// The Metal side lives in `ffi/gpu_mac.m` and ports `particle.wgsl` (instanced billboards
+/// drawn as point primitives, storage buffers, additive galaxy sprite). Other targets use
+/// `ffi/gpu_stub.c`.
 namespace bloody_hopalong
 
 pub extern service GpuParticles {

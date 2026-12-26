@@ -84,7 +84,7 @@ pub fn Rasterizer.ensure(mut r: Rasterizer, w: u64, h: u64) {
 }
 
 /// Splat radius (rx, ry) in device pixels for a buffer size. The height sets the base radius
-/// (25 taps at 1440p); ultrawide frames widen rx to follow the GPU billboard in physical pixels.
+/// (25 taps at 1440p); ultrawide frames widen rx to follow the GPU point footprint in physical pixels.
 pub fn splat_radius(buf_w: u64, buf_h: u64, particle_scale: f32) -> (u64, u64) {
     let scale = if std.f32.is_finite(particle_scale) && particle_scale > 0.0 {
         std.f32.clamp(particle_scale, PARTICLE_SCALE_MIN, PARTICLE_SCALE_MAX)

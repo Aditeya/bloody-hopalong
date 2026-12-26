@@ -159,7 +159,7 @@ The settings panel has these controls:
 | `preset.blood` | Versioned preset text format and validated import/export |
 | `bench.blood` | Frame pipeline benchmark with percentiles and sweeps (`--bench`) |
 | `gpu.blood` | GPU particle glue: Metal post-pass FFI, shared snapshot uploads, and frame packing |
-| `ffi/gpu_mac.m` | Metal particle renderer (per-set instanced billboards, galaxy sprite, linear RGBA16F accumulation, composite tone map) |
+| `ffi/gpu_mac.m` | Metal particle renderer (per-set point primitives, galaxy sprite, adaptive RGBA16F accumulation, composite tone map) |
 | `ffi/gpu_stub.c` | GPU stub for Linux and Windows |
 | `docs/performance.md` | Measurements, roofline bounds, and the speedup proof |
 | `galaxy_data.blood` | Embedded `assets/galaxy.png` bytes |
@@ -255,7 +255,7 @@ The test suite has 100 tests:
 - 6 sprite tests
 - 6 GPU glue tests
 - 6 theme tests, including theme modes
-- 41 application tests, including CLI, pacing, presets, file save/load, screenshots, determinism, look controls, theme modes, orbit status, renderer status, reset, and headless Metal frame checks for both themes, the GPU post pass, and half-resolution accumulation
+- 41 application tests, including CLI, pacing, presets, file save/load, screenshots, determinism, look controls, theme modes, orbit status, renderer status, reset, and headless Metal frame checks for both themes, the GPU post pass, and adaptive-resolution accumulation
 
 ## License
 

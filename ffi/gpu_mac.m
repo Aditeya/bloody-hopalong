@@ -1,9 +1,10 @@
 // Metal GPU particle renderer for bloody-hopalong.
-// Draws instanced billboard particles in a post pass on the pkg/ui Metal target,
+// Draws point-primitive particles in a post pass on the pkg/ui Metal target,
 // porting particle.wgsl (storage-buffer orbit points + set metadata + additive galaxy sprite).
 // Orbit points live in one persistent shared buffer; only sets whose baked orbit changed are copied.
-// Particles accumulate linear light into an RGBA16F offscreen texture, then a composite pass
-// applies the shared tone curve c/(1+c) into the target (which is an sRGB attachment).
+// Particles accumulate linear light into an RGBA16F offscreen texture (full resolution up to 2M
+// particles, half above 2M, quarter above 4M), then a composite pass upsamples it and applies the
+// shared tone curve c/(1+c) into the target (which is an sRGB attachment).
 #import <Metal/Metal.h>
 #import <Foundation/Foundation.h>
 #include <pthread.h>
