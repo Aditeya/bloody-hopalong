@@ -356,3 +356,55 @@ test "gpu point update after present is visible in the next frame" {
         assert right_lit > 0
     }
 }
+
+test "keyboard speed and rotation stay inside slider ranges" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.new()
+        let cmds = ui.Cmds.new<Msg>()
+        for _ in 0..400 { update(mut s, .SpeedUp, mut cmds) }
+        assert s.sim.settings.speed == SPEED_MAX
+        for _ in 0..400 { update(mut s, .SpeedDown, mut cmds) }
+        assert s.sim.settings.speed == SPEED_MIN
+        for _ in 0..400 { update(mut s, .RotateUp, mut cmds) }
+        assert s.sim.settings.rotation_speed == ROTATION_MAX
+        for _ in 0..800 { update(mut s, .RotateDown, mut cmds) }
+        assert s.sim.settings.rotation_speed == ROTATION_MIN
+        // Rotation display range is (-rotation_speed * 2000 / 60) in [-100, 100].
+        let max_display = (ROTATION_MAX * -2000.0) / 60.0
+        let min_display = (ROTATION_MIN * -2000.0) / 60.0
+        assert max_display >= -100.0 && min_display <= 100.0
+    }
+}
+
+test "settings setters clamp out-of-range values" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.new()
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .SetSpeed { value: 9999.0 }, mut cmds)
+        assert s.sim.settings.speed == SPEED_MAX
+        update(mut s, .SetSpeed { value: -50.0 }, mut cmds)
+        assert s.sim.settings.speed == SPEED_MIN
+        update(mut s, .SetRotation { value: 999.0 }, mut cmds)
+        assert s.sim.settings.rotation_speed == ROTATION_MIN
+        update(mut s, .SetRotation { value: -999.0 }, mut cmds)
+        assert s.sim.settings.rotation_speed == ROTATION_MAX
+        update(mut s, .SetFov { value: 999.0 }, mut cmds)
+        assert s.sim.settings.camera_fov == FOV_MAX
+        update(mut s, .SetFov { value: -999.0 }, mut cmds)
+        assert s.sim.settings.camera_fov == FOV_MIN
+        update(mut s, .SetPointsK { value: 999.0 }, mut cmds)
+        assert s.sim.settings.points_per_subset == POINTS_MAX
+        update(mut s, .SetPointsK { value: 0.0 }, mut cmds)
+        assert s.sim.settings.points_per_subset == POINTS_MIN
+        update(mut s, .SetPointsK { value: -50.0 }, mut cmds)
+        assert s.sim.settings.points_per_subset == POINTS_MIN
+        update(mut s, .SetSubsets { value: 999.0 }, mut cmds)
+        assert s.sim.settings.subset_count == SUBSETS_MAX
+        update(mut s, .SetSubsets { value: 0.0 }, mut cmds)
+        assert s.sim.settings.subset_count == SUBSETS_MIN
+        update(mut s, .SetLevels { value: 999.0 }, mut cmds)
+        assert s.sim.settings.level_count == LEVELS_MAX
+        update(mut s, .SetLevels { value: -3.0 }, mut cmds)
+        assert s.sim.settings.level_count == LEVELS_MIN
+    }
+}
