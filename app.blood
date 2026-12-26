@@ -32,6 +32,8 @@ pub enum Msg {
     DragStart { x: f32, y: f32 }
     DragEnd
     Zoom { dy: f32 }
+    SetOrbitParam { which: u64, value: f32 }
+    SetFormula { index: u64 }
 }
 
 /// Frame budget at 60 Hz in nanoseconds.
@@ -348,6 +350,22 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.pending_levels = std.num.min<u64>(std.num.max<u64>(raw, LEVELS_MIN), LEVELS_MAX)
             s.pending_frames = 8
         }
+        Msg.SetOrbitParam { which, value } => {
+            let p = s.sim.orbit_params
+            let next = OrbitParams {
+                a: if which == 0 { value } else { p.a }
+                b: if which == 1 { value } else { p.b }
+                c: if which == 2 { value } else { p.c }
+                d: if which == 3 { value } else { p.d }
+                e: if which == 4 { value } else { p.e }
+            }
+            let formula = s.sim.formula
+            s.sim.apply_orbit_params(next, formula)
+        }
+        Msg.SetFormula { index } => {
+            let cur = s.sim.orbit_params
+            s.sim.apply_orbit_params(cur, OrbitFormula.from_index(index))
+        }
     }
 }
 
@@ -592,6 +610,31 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
                             v.button_box("prev_orbit", "Previous Orbit (P)", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.PrevOrbit)
                             v.button_box("next_orbit", "Next Orbit (N)", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.NextOrbit)
                         })
+
+                        // ── Orbit ──
+                        v.text("sec_orbit", "Orbit", section_style)
+                        v.row("formula_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
+                            v.text("formula_lbl", "Formula", label_style)
+                            v.text("formula_val", s.sim.formula.label(), value_style)
+                        })
+                        ui.kit.segments(mut v, "formula", ["Sqrt", "Root4", "Log"], s.sim.formula.index(), slider_w, theme,
+                            |index| Msg.SetFormula { index })
+                        let op = s.sim.orbit_params
+                        slider_row(mut v, "orbit_a_lbl", "orbit_a", "a", op.a, format_fixed(op.a, 2),
+                            ui.kit.SliderSpec { min: A_RANGE_LO, max: A_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
+                            |value| Msg.SetOrbitParam { which: 0, value })
+                        slider_row(mut v, "orbit_b_lbl", "orbit_b", "b", op.b, format_fixed(op.b, 2),
+                            ui.kit.SliderSpec { min: B_RANGE_LO, max: B_RANGE_HI, step: 0.01, width: slider_w }, theme, label_style, value_style,
+                            |value| Msg.SetOrbitParam { which: 1, value })
+                        slider_row(mut v, "orbit_c_lbl", "orbit_c", "c", op.c, format_fixed(op.c, 2),
+                            ui.kit.SliderSpec { min: C_RANGE_LO, max: C_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
+                            |value| Msg.SetOrbitParam { which: 2, value })
+                        slider_row(mut v, "orbit_d_lbl", "orbit_d", "d", op.d, format_fixed(op.d, 2),
+                            ui.kit.SliderSpec { min: D_RANGE_LO, max: D_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
+                            |value| Msg.SetOrbitParam { which: 3, value })
+                        slider_row(mut v, "orbit_e_lbl", "orbit_e", "e", op.e, format_fixed(op.e, 2),
+                            ui.kit.SliderSpec { min: E_RANGE_LO, max: E_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
+                            |value| Msg.SetOrbitParam { which: 4, value })
 
                         // ── Camera ──
                         v.text("sec_cam", "Camera", section_style)

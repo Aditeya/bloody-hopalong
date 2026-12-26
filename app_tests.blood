@@ -633,3 +633,26 @@ test "camera drag and zoom ignore the panel and stay clamped" {
         assert s.sim.camera_x == 0.0 && !s.sim.settings.mouse_locked
     }
 }
+
+test "orbit parameter and formula messages guard and rebake" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.new()
+        let cmds = ui.Cmds.new<Msg>()
+        let v0 = s.sim.orbit_version
+        update(mut s, .SetOrbitParam { which: 0, value: 999.0 }, mut cmds)
+        assert s.sim.orbit_params.a == A_RANGE_HI
+        assert s.sim.orbit_version == v0 + 1
+        update(mut s, .SetOrbitParam { which: 1, value: std.f32.NAN }, mut cmds)
+        assert std.f32.is_finite(s.sim.orbit_params.b)
+        assert s.sim.orbit_params.b >= B_RANGE_LO && s.sim.orbit_params.b <= B_RANGE_HI
+        update(mut s, .SetOrbitParam { which: 2, value: -50.0 }, mut cmds)
+        assert s.sim.orbit_params.c == C_RANGE_LO
+        update(mut s, .SetFormula { index: 2 }, mut cmds)
+        assert s.sim.formula is .Log
+        update(mut s, .SetFormula { index: 99 }, mut cmds)
+        assert s.sim.formula is .Log
+        update(mut s, .SetFormula { index: 1 }, mut cmds)
+        assert s.sim.formula is .FourthRoot
+        for ps in s.sim.particle_sets { assert ps.baked_version == s.sim.orbit_version }
+    }
+}

@@ -11,16 +11,16 @@ pub const DEF_SATURATION: f32 = 0.8
 pub const SPRITE_SIZE: f32 = 5.0
 pub const FOG_DENSITY: f32 = 0.001
 
-priv const A_RANGE_LO: f32 = -30.0
-priv const A_RANGE_HI: f32 = 30.0
-priv const B_RANGE_LO: f32 = 0.2
-priv const B_RANGE_HI: f32 = 1.8
-priv const C_RANGE_LO: f32 = 5.0
-priv const C_RANGE_HI: f32 = 17.0
-priv const D_RANGE_LO: f32 = 0.0
-priv const D_RANGE_HI: f32 = 10.0
-priv const E_RANGE_LO: f32 = 0.0
-priv const E_RANGE_HI: f32 = 12.0
+pub const A_RANGE_LO: f32 = -30.0
+pub const A_RANGE_HI: f32 = 30.0
+pub const B_RANGE_LO: f32 = 0.2
+pub const B_RANGE_HI: f32 = 1.8
+pub const C_RANGE_LO: f32 = 5.0
+pub const C_RANGE_HI: f32 = 17.0
+pub const D_RANGE_LO: f32 = 0.0
+pub const D_RANGE_HI: f32 = 10.0
+pub const E_RANGE_LO: f32 = 0.0
+pub const E_RANGE_HI: f32 = 12.0
 
 pub const DEFAULT_SPEED: f32 = 480.0
 pub const DEFAULT_ROTATION_SPEED: f32 = 0.3
@@ -49,13 +49,80 @@ pub const MAX_DT: f32 = 1.0 / 20.0
 
 // ── Data Structures ────────────────────────────────────────────────────────────
 
-@derive(Copy, Show)
+@derive(Copy, Show, Eq)
 pub struct OrbitParams {
     pub a: f32 = 0.0
     pub b: f32 = 0.0
     pub c: f32 = 0.0
     pub d: f32 = 0.0
     pub e: f32 = 0.0
+}
+
+/// Selects the non-linear term in the Hopalong recurrence.
+@derive(Copy, Eq, Show)
+pub enum OrbitFormula {
+    Sqrt
+    FourthRoot
+    Log
+}
+
+pub fn OrbitFormula.label(f: OrbitFormula) -> str {
+    match f {
+        .Sqrt => "sqrt"
+        .FourthRoot => "root4"
+        .Log => "log"
+    }
+}
+
+pub fn OrbitFormula.from_label(s: str) -> Option<OrbitFormula> {
+    if s == "sqrt" { .Some(.Sqrt) } else if s == "root4" { .Some(.FourthRoot) } else if s == "log" { .Some(.Log) } else { .None }
+}
+
+pub fn OrbitFormula.index(f: OrbitFormula) -> u64 {
+    match f {
+        .Sqrt => 0
+        .FourthRoot => 1
+        .Log => 2
+    }
+}
+
+pub fn OrbitFormula.from_index(i: u64) -> OrbitFormula {
+    if i == 0 { .Sqrt } else if i == 1 { .FourthRoot } else { .Log }
+}
+
+priv fn safe_orbit_param(v: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
+    let x = if std.f32.is_finite(v) { v } else { fallback }
+    std.f32.clamp(x, lo, hi)
+}
+
+/// Clamps every parameter to its valid range and replaces NaN or infinite values.
+pub fn OrbitParams.sanitized(p: OrbitParams) -> OrbitParams {
+    OrbitParams {
+        a: safe_orbit_param(p.a, A_RANGE_LO, A_RANGE_HI, 0.0)
+        b: safe_orbit_param(p.b, B_RANGE_LO, B_RANGE_HI, 1.0)
+        c: safe_orbit_param(p.c, C_RANGE_LO, C_RANGE_HI, 10.0)
+        d: safe_orbit_param(p.d, D_RANGE_LO, D_RANGE_HI, 4.0)
+        e: safe_orbit_param(p.e, E_RANGE_LO, E_RANGE_HI, 5.0)
+    }
+}
+
+priv fn pick_orbit_choice(mut rng: std.rand.Rng) -> (OrbitParams, OrbitFormula) {
+    let params = OrbitParams {
+        a: rng.range_f32(A_RANGE_LO, A_RANGE_HI)
+        b: rng.range_f32(B_RANGE_LO, B_RANGE_HI)
+        c: rng.range_f32(C_RANGE_LO, C_RANGE_HI)
+        d: rng.range_f32(D_RANGE_LO, D_RANGE_HI)
+        e: rng.range_f32(E_RANGE_LO, E_RANGE_HI)
+    }
+    let choice = rng.unit_f32()
+    let formula = if choice < 0.5 { OrbitFormula.Sqrt } else if choice < 0.75 { OrbitFormula.FourthRoot } else { OrbitFormula.Log }
+    (params, formula)
+}
+
+/// Deterministic parameter set and formula for a seed (used by tests and presets).
+pub fn seeded_orbit_choice(seed: u64) -> (OrbitParams, OrbitFormula) {
+    let rng = std.rand.seeded(seed ^ 0x51ED_270B_7F4A_7C15u64)
+    pick_orbit_choice(mut rng)
 }
 
 /// One generated orbit plus the colors that go with it, kept for next/previous navigation.
@@ -106,6 +173,8 @@ pub struct SetMetadata {
 pub struct HopalongSim {
     pub settings: SimSettings
     pub orbit_params: OrbitParams
+    /// Formula variant used to generate the orbit.
+    pub formula: OrbitFormula
     /// Latest 2D orbit data, the staging area for the next transition.
     pub orbit_subsets: Vec<Vec<[f32; 2]>>
     /// Latest hue values, the staging area for the next transition.
@@ -134,6 +203,7 @@ pub fn HopalongSim.with_seed(seed: u64) -> HopalongSim {
     let sim = HopalongSim {
         settings: SimSettings {}
         orbit_params: OrbitParams {}
+        formula: .Sqrt
         orbit_subsets: []
         hue_values: []
         particle_sets: []
@@ -164,9 +234,10 @@ pub fn HopalongSim.new() -> HopalongSim needs { std.sys.Clock } {
 pub fn HopalongSim.full_rebuild(mut sim: HopalongSim) {
     sim.shuffle_params()
     let params = sim.orbit_params
+    let formula = sim.formula
     let subset_count = sim.settings.subset_count
     let points_per_subset = sim.settings.points_per_subset
-    sim.orbit_subsets = generate_orbit_with(mut sim.rng, params, subset_count, points_per_subset)
+    sim.orbit_subsets = generate_orbit_with(mut sim.rng, params, formula, subset_count, points_per_subset)
     sim.hue_values = generate_hues_with(mut sim.rng, subset_count)
     sim.orbit_version = sim.orbit_version.wrapping_add(1)
     sim.init_particle_sets()
@@ -213,13 +284,9 @@ priv fn HopalongSim.record_history(mut sim: HopalongSim) {
 }
 
 priv fn HopalongSim.shuffle_params(mut sim: HopalongSim) {
-    sim.orbit_params = OrbitParams {
-        a: sim.rng.range_f32(A_RANGE_LO, A_RANGE_HI)
-        b: sim.rng.range_f32(B_RANGE_LO, B_RANGE_HI)
-        c: sim.rng.range_f32(C_RANGE_LO, C_RANGE_HI)
-        d: sim.rng.range_f32(D_RANGE_LO, D_RANGE_HI)
-        e: sim.rng.range_f32(E_RANGE_LO, E_RANGE_HI)
-    }
+    let (params, formula) = pick_orbit_choice(mut sim.rng)
+    sim.orbit_params = params
+    sim.formula = formula
 }
 
 priv fn HopalongSim.init_particle_sets(mut sim: HopalongSim) {
@@ -305,9 +372,10 @@ pub fn HopalongSim.update(mut sim: HopalongSim, dt: f32) {
 pub fn HopalongSim.regenerate_orbit(mut sim: HopalongSim) {
     sim.shuffle_params()
     let params = sim.orbit_params
+    let formula = sim.formula
     let subset_count = sim.settings.subset_count
     let points_per_subset = sim.settings.points_per_subset
-    sim.orbit_subsets = generate_orbit_with(mut sim.rng, params, subset_count, points_per_subset)
+    sim.orbit_subsets = generate_orbit_with(mut sim.rng, params, formula, subset_count, points_per_subset)
     sim.hue_values = generate_hues_with(mut sim.rng, subset_count)
     sim.orbit_version = sim.orbit_version.wrapping_add(1)
     for ps in mut sim.particle_sets {
@@ -388,10 +456,27 @@ pub fn HopalongSim.resize_orbit(mut sim: HopalongSim, subset_count: u64, points_
     sim.settings.subset_count = subs
     sim.settings.points_per_subset = pts
     let params = sim.orbit_params
-    sim.orbit_subsets = generate_orbit_with(mut sim.rng, params, subs, pts)
+    let formula = sim.formula
+    sim.orbit_subsets = generate_orbit_with(mut sim.rng, params, formula, subs, pts)
     if subs != old_subs || sim.hue_values.len() != subs {
         sim.hue_values = generate_hues_with(mut sim.rng, subs)
     }
+    sim.orbit_version = sim.orbit_version.wrapping_add(1)
+    sim.init_particle_sets()
+    sim.regen_timer = 0.0
+    sim.orbit_history.clear()
+    sim.orbit_history.push(sim.current_snapshot())
+    sim.history_pos = 0
+}
+
+/// Applies edited orbit parameters and formula, rebuilding the current orbit and all sets.
+pub fn HopalongSim.apply_orbit_params(mut sim: HopalongSim, params: OrbitParams, formula: OrbitFormula) {
+    let clean = params.sanitized()
+    sim.orbit_params = clean
+    sim.formula = formula
+    let subs = sim.settings.subset_count
+    let pts = sim.settings.points_per_subset
+    sim.orbit_subsets = generate_orbit_with(mut sim.rng, clean, formula, subs, pts)
     sim.orbit_version = sim.orbit_version.wrapping_add(1)
     sim.init_particle_sets()
     sim.regen_timer = 0.0
@@ -456,12 +541,18 @@ pub fn HopalongSim.build_orbit_data(sim: HopalongSim) -> Vec<[f32; 2]> {
 /// Generates `num_subsets` normalized orbits of `num_points` points each from `seed`.
 pub fn generate_orbit(params: OrbitParams, num_subsets: u64, num_points: u64, seed: u64) -> Vec<Vec<[f32; 2]>> {
     let rng = std.rand.seeded(seed)
-    generate_orbit_with(mut rng, params, num_subsets, num_points)
+    let choice = rng.unit_f32()
+    let formula = if choice < 0.5 { OrbitFormula.Sqrt } else if choice < 0.75 { OrbitFormula.FourthRoot } else { OrbitFormula.Log }
+    generate_orbit_with(mut rng, params, formula, num_subsets, num_points)
 }
 
-priv fn generate_orbit_with(mut rng: std.rand.Rng, params: OrbitParams, num_subsets: u64, num_points: u64) -> Vec<Vec<[f32; 2]>> {
-    let choice = rng.unit_f32()
+/// Generates orbits with an explicit formula variant.
+pub fn generate_orbit_formula(params: OrbitParams, formula: OrbitFormula, num_subsets: u64, num_points: u64, seed: u64) -> Vec<Vec<[f32; 2]>> {
+    let rng = std.rand.seeded(seed)
+    generate_orbit_with(mut rng, params, formula, num_subsets, num_points)
+}
 
+priv fn generate_orbit_with(mut rng: std.rand.Rng, params: OrbitParams, formula: OrbitFormula, num_subsets: u64, num_points: u64) -> Vec<Vec<[f32; 2]>> {
     let x_min = std.f32.MAX
     let x_max = -std.f32.MAX
     let y_min = std.f32.MAX
@@ -476,12 +567,10 @@ priv fn generate_orbit_with(mut rng: std.rand.Rng, params: OrbitParams, num_subs
 
         for _ in 0..num_points {
             let bx = params.b * x - params.c
-            let z = if choice < 0.5 {
-                params.d + std.f32.sqrt(std.f32.abs(bx))
-            } else if choice < 0.75 {
-                params.d + std.f32.sqrt(std.f32.sqrt(std.f32.abs(bx)))
-            } else {
-                params.d + std.f32.ln(2.0 + std.f32.sqrt(std.f32.abs(bx)))
+            let z = match formula {
+                .Sqrt => params.d + std.f32.sqrt(std.f32.abs(bx))
+                .FourthRoot => params.d + std.f32.sqrt(std.f32.sqrt(std.f32.abs(bx)))
+                .Log => params.d + std.f32.ln(2.0 + std.f32.sqrt(std.f32.abs(bx)))
             }
 
             let x1 = y - z * std.f32.signum(x)

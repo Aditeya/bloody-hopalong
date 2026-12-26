@@ -229,3 +229,68 @@ test "wraparound rebakes orbit points and hue" {
     assert sim.particle_sets[0].hue == target_hue
     let _ = first_hue
 }
+
+test "seeded orbit choices are deterministic and inside ranges" {
+    let (p1, f1) = seeded_orbit_choice(99)
+    let (p2, f2) = seeded_orbit_choice(99)
+    assert p1.a == p2.a && p1.b == p2.b && p1.c == p2.c && p1.d == p2.d && p1.e == p2.e
+    assert f1 == f2
+    assert p1.a >= A_RANGE_LO && p1.a <= A_RANGE_HI
+    assert p1.b >= B_RANGE_LO && p1.b <= B_RANGE_HI
+    assert p1.c >= C_RANGE_LO && p1.c <= C_RANGE_HI
+    assert p1.d >= D_RANGE_LO && p1.d <= D_RANGE_HI
+    assert p1.e >= E_RANGE_LO && p1.e <= E_RANGE_HI
+    let seen = [false, false, false]
+    for seed in 0..40u64 {
+        let (_, f) = seeded_orbit_choice(seed)
+        seen[f.index()] = true
+    }
+    assert seen[0] && seen[1] && seen[2]
+}
+
+test "orbit parameters sanitize NaN and out-of-range values" {
+    let bad = OrbitParams { a: std.f32.NAN, b: 99.0, c: -10.0, d: std.f32.INFINITY, e: 12.5 }
+    let clean = bad.sanitized()
+    assert clean.a == 0.0
+    assert clean.b == B_RANGE_HI
+    assert clean.c == C_RANGE_LO
+    assert clean.d >= D_RANGE_LO && clean.d <= D_RANGE_HI && std.f32.is_finite(clean.d)
+    assert clean.e == E_RANGE_HI
+}
+
+test "each orbit formula generates finite distinct orbit points" {
+    let params = OrbitParams { a: 0.0, b: 1.0, c: 10.0, d: 5.0, e: 6.0 }
+    let s0 = generate_orbit_formula(params, .Sqrt, 1, 200, 7)
+    let s1 = generate_orbit_formula(params, .FourthRoot, 1, 200, 7)
+    let s2 = generate_orbit_formula(params, .Log, 1, 200, 7)
+    let differs01 = false
+    let differs02 = false
+    for i in 0..200u64 {
+        for p in s0[0][i] { assert std.f32.is_finite(p) }
+        for p in s1[0][i] { assert std.f32.is_finite(p) }
+        for p in s2[0][i] { assert std.f32.is_finite(p) }
+        if s0[0][i][0] != s1[0][i][0] || s0[0][i][1] != s1[0][i][1] { differs01 = true }
+        if s0[0][i][0] != s2[0][i][0] || s0[0][i][1] != s2[0][i][1] { differs02 = true }
+    }
+    assert differs01 && differs02
+    assert OrbitFormula.label(.Sqrt) == "sqrt"
+    assert OrbitFormula.from_label("root4") is .Some(.FourthRoot)
+    assert OrbitFormula.from_index(2) is .Log
+}
+
+test "apply orbit params rebakes all sets and keeps history" {
+    let sim = HopalongSim.with_seed(21)
+    let v0 = sim.orbit_version
+    let params = OrbitParams { a: 12.5, b: 0.8, c: 9.0, d: 2.0, e: 4.0 }
+    sim.apply_orbit_params(params, .Log)
+    assert sim.formula is .Log
+    assert sim.orbit_params.a == 12.5 && sim.orbit_params.c == 9.0
+    assert sim.orbit_version == v0 + 1
+    assert sim.orbit_history.len() == 1 && sim.history_pos == 0
+    for ps in sim.particle_sets {
+        assert ps.baked_version == sim.orbit_version
+        assert !ps.needs_update
+        assert ps.points.len() == sim.settings.points_per_subset
+    }
+    for p in sim.orbit_subsets[0] { assert std.f32.is_finite(p[0]) && std.f32.is_finite(p[1]) }
+}
