@@ -996,7 +996,7 @@ test "orbit parameter box is collapsed by default and toggles open" {
     }
 }
 
-test "gpu half-resolution accumulation renders a dense scene above 2.5M particles" {
+test "gpu adaptive accumulation renders a dense scene above 2M particles" {
     provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
         if !gpu_available() { return }
         let gsh = ui.Window.open(640.0, 360.0, "hopalong-gpu-dense", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
