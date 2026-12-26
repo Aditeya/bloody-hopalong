@@ -206,7 +206,7 @@ GPU particle sweep (full frame, p50 / p95):
 | 5,000,000 (UI maximum) | 10 × 10 × 50,000 | 27040 | 30002 |
 
 - The same-run CPU baseline is 9359 µs. The 196k GPU frame is 4.78× faster than that baseline.
-- The 2,450,000-particle GPU frame has a p50 of 15.7 ms, which fits the 16.7 ms period of a 60 Hz display. The 5,000,000-particle frame has a p50 of 27.0 ms, which does not fit 60 Hz.
+- The 2,450,000-particle GPU frame has a p50 of 15.7 ms, which fits the 16.7 ms period of a 60 Hz display. The recorded 5,000,000-particle frame had a p50 of 27.0 ms, which does not fit 60 Hz. That run predates half-resolution accumulation above 2.5M particles and vertex-side sRGB conversion. A fresh 5M sweep could not be recorded under clean load because the shared host stalled `present` during the re-run (p50 6–13 ms against a 1.1 ms minimum).
 - CPU band sweep at 196k (render only): 10 bands = 7131 µs, 20 bands = 5352 µs, 40 bands = 5191 µs. The renderer derives the default band count from the worker count (2 bands for each worker).
 - Write bandwidth for a 64 MiB fill was 23.2 GB/s in this recorded run. The shared machine showed 23–87 GB/s across runs.
 - A 1000× gain needs 13.4 µs per frame. That frame write alone needs 1100 GB/s of memory bandwidth. [docs/performance.md](docs/performance.md) has the stage measurements, the lower bounds, and the reproducibility steps.
@@ -235,15 +235,15 @@ The GPU prototype sends a frame in under 1 µs when no set wraps. Orbit points l
 blood test
 ```
 
-The test suite has 88 tests:
+The test suite has 91 tests:
 
 - 30 simulation tests, ported from the Rust unit tests plus snapshot, history, and formula tests
 - 1 camera-uniform test
 - 8 rasterizer tests, including tone mapping and bucket equality
 - 6 sprite tests
-- 5 GPU glue tests
+- 6 GPU glue tests
 - 5 theme tests
-- 33 application tests, including CLI, pacing, presets, screenshots, determinism, and headless Metal frame checks for both themes and the GPU post pass
+- 35 application tests, including CLI, pacing, presets, screenshots, determinism, and headless Metal frame checks for both themes, the GPU post pass, and half-resolution accumulation
 
 ## License
 

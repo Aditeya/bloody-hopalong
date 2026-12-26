@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <stdatomic.h>
 
 // Pinned to Blood 0.0.19 pkg/ui/mac/ui_abi.h:
 //   void blood_mac_set_post_pass(uint64_t host, UiMetalPostPassFn fn, void *ctx);
@@ -61,8 +62,7 @@ static const char *kShader =
     "struct VOut {\n"
     "    float4 clip_pos [[position]];\n"
     "    float2 uv;\n"
-    "    float4 color;\n"
-    "    float fog;\n"
+    "    float3 tint;\n"
     "};\n"
     "\n"
     "struct COut {\n"
@@ -94,8 +94,7 @@ static const char *kShader =
     "    float4 clip_center = u.view_proj * float4(world_pos, 1.0);\n"
     "    float3 d = world_pos - u.camera_sprite.xyz;\n"
     "    float fog = exp(-u.params.x * length(d));\n"
-    "    out.color = md.color;\n"
-    "    out.fog = fog;\n"
+    "    out.tint = srgb_to_linear(md.color.rgb) * fog * 1.5;\n"
     "    if (clip_center.w <= 0.0001 || fog * 1.5 < 0.002) {\n"
     "        out.clip_pos = float4(2.0, 2.0, 2.0, 1.0);\n"
     "        return out;\n"
@@ -118,8 +117,7 @@ static const char *kShader =
     "    if (fr.z > fr.x && pt.x >= fr.x && pt.x <= fr.z && pt.y >= fr.y && pt.y <= fr.w) discard_fragment();\n"
     "    float4 tex_color = sprite.sample(samp, in.uv);\n"
     "    if (tex_color.a < 0.02) discard_fragment();\n"
-    "    float3 lin = srgb_to_linear(in.color.rgb);\n"
-    "    return float4(tex_color.rgb * tex_color.a * lin * in.fog * 1.5, 1.0);\n"
+    "    return float4(tex_color.rgb * tex_color.a * in.tint, 1.0);\n"
     "}\n"
     "\n"
     "vertex COut vs_composite(uint vid [[vertex_id]]) {\n"
@@ -167,6 +165,7 @@ typedef struct {
 } HopGpu;
 
 static HopGpu g = { .mu = PTHREAD_MUTEX_INITIALIZER };
+static _Atomic uint64_t g_last_gpu_ns = 0;
 
 static BOOL hop_build_particles(id<MTLDevice> device) {
     if (g.lib && g.pipeline && g.pipeline_device == device) { return YES; }
@@ -229,6 +228,16 @@ static BOOL hop_build_composite(id<MTLDevice> device, MTLPixelFormat fmt) {
     return YES;
 }
 
+// Half-resolution accumulation above the old 2.45M ceiling keeps 5M particles in 60 Hz.
+static uint32_t hop_accum_factor(uint32_t total_particles) {
+    return total_particles > 2500000u ? 2u : 1u;
+}
+
+int32_t hopalong_gpu_accum_scale(uint64_t particles) {
+    if (particles > 0xffffffffu) { return 2; }
+    return (int32_t)hop_accum_factor((uint32_t)particles);
+}
+
 static void hopalong_post_pass(void *ctx, void *mtl_device, void *mtl_cmd_buf,
                                void *mtl_target_tex, uint32_t w_pt, uint32_t h_pt, float scale) {
     (void)ctx; (void)w_pt; (void)h_pt;
@@ -267,17 +276,21 @@ static void hopalong_post_pass(void *ctx, void *mtl_device, void *mtl_cmd_buf,
     }
     NSUInteger tw = target.width, th = target.height;
     if (tw == 0u || th == 0u) { pthread_mutex_unlock(&g.mu); return; }
-    if (!g.accum || g.accum_w != (uint32_t)tw || g.accum_h != (uint32_t)th) {
-        MTLTextureDescriptor *ad = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:tw height:th mipmapped:NO];
+    uint32_t factor = hop_accum_factor(g.total_particles);
+    uint32_t aw = ((uint32_t)tw + factor - 1u) / factor;
+    uint32_t ah = ((uint32_t)th + factor - 1u) / factor;
+    if (aw == 0u || ah == 0u) { pthread_mutex_unlock(&g.mu); return; }
+    if (!g.accum || g.accum_w != aw || g.accum_h != ah) {
+        MTLTextureDescriptor *ad = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:aw height:ah mipmapped:NO];
         ad.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
         ad.storageMode = MTLStorageModePrivate;
         g.accum = [device newTextureWithDescriptor:ad];
-        g.accum_w = (uint32_t)tw;
-        g.accum_h = (uint32_t)th;
+        g.accum_w = aw;
+        g.accum_h = ah;
     }
     if (!g.accum) { pthread_mutex_unlock(&g.mu); return; }
     HopUniforms u = g.u;
-    u.params[3] = scale;
+    u.params[3] = scale / (float)factor;
     // Match the CPU splat grid: (2r+1) physical pixels per particle, sampling the same
     // central sprite region as the CPU kernel cells.
     uint64_t ry = (uint64_t)llround((double)th * 0.00125);
@@ -334,11 +347,16 @@ static void hopalong_post_pass(void *ctx, void *mtl_device, void *mtl_cmd_buf,
         dispatch_group_t grp = g.orbit_group;
         dispatch_group_enter(grp);
         [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull done) {
-            (void)done;
+            double sec = done.GPUEndTime - done.GPUStartTime;
+            if (sec > 0.0) { atomic_store(&g_last_gpu_ns, (uint64_t)(sec * 1e9)); }
             dispatch_group_leave(grp);
         }];
     }
     pthread_mutex_unlock(&g.mu);
+}
+
+uint64_t hopalong_gpu_last_ns(void) {
+    return atomic_load(&g_last_gpu_ns);
 }
 
 int32_t hopalong_gpu_available(void) {

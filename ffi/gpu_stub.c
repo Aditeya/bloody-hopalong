@@ -2,6 +2,8 @@
 #include <stdint.h>
 int32_t hopalong_gpu_available(void) { return 0; }
 int32_t hopalong_gpu_prewarm(void) { return 0; }
+int32_t hopalong_gpu_accum_scale(uint64_t particles) { (void)particles; return 1; }
+uint64_t hopalong_gpu_last_ns(void) { return 0u; }
 int32_t hopalong_gpu_attach(uint64_t host, int32_t on) { (void)host; (void)on; return 0; }
 int32_t hopalong_gpu_set_sprite(const uint8_t *rgba, uint64_t len, uint64_t w, uint64_t h) { (void)rgba; (void)len; (void)w; (void)h; return 0; }
 int32_t hopalong_gpu_configure(uint64_t sets, uint64_t points_per_subset) { (void)sets; (void)points_per_subset; return 0; }
