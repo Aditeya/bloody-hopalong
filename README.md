@@ -74,7 +74,7 @@ The second command runs the host script: one pointer move, the Tab, Right, Down,
 
 ### Presets
 
-The panel has `Copy Preset` and `Paste Preset` buttons. The clipboard text has a version header and one `key=value` pair for each line:
+The panel has `Copy Preset`, `Paste Preset`, `Save Preset`, and `Load Preset` buttons. Save and Load use `hopalong.preset` in the working directory. The clipboard and file text has a version header and one `key=value` pair for each line:
 
 ```text
 hopalong-preset v1
@@ -101,7 +101,7 @@ theme_mode=dark
 gpu=1
 ```
 
-`formula` is `sqrt`, `root4`, or `log`. `theme` is `dark` or `light`. `theme_mode` is `system`, `dark`, or `light`; a preset without `theme_mode` pins the theme given by `theme`. Boolean fields accept `0`, `1`, `true`, or `false`. Import rejects a bad header, syntax errors, non-finite numbers, and invalid enum text. Import clamps all numeric values to their valid ranges, and missing keys keep their default values. Use the file with `--preset my.preset`.
+`formula` is `sqrt`, `root4`, or `log`. `theme` is `dark` or `light`. `theme_mode` is `system`, `dark`, or `light`; a preset without `theme_mode` pins the theme given by `theme`. Boolean fields accept `0`, `1`, `true`, or `false`. Import rejects a bad header, syntax errors, non-finite numbers, and invalid enum text. Import clamps all numeric values to their valid ranges, and missing keys keep their default values. Use the saved file with `--preset my.preset`. An explicit `--theme` flag overrides the preset theme.
 
 ### Screenshots
 
@@ -142,7 +142,7 @@ The settings panel has these controls:
 - Mouse Locked and Center Camera check boxes with control hints
 - Appearance: System, Dark, or Light theme selector
 - Show FPS Counter and GPU Particles check boxes, with a renderer status line (GPU or CPU)
-- Reset Defaults, Screenshot, Copy Preset, Paste Preset, and Quit buttons
+- Reset Defaults, Screenshot, Copy Preset, Paste Preset, Save Preset, Load Preset, and Quit buttons
 - Keyboard Shortcuts, collapsed by default and shown as a compact two-column list
 
 ## Project files
@@ -247,15 +247,15 @@ The GPU prototype sends a frame in under 1 µs when no set wraps. Orbit points l
 blood test
 ```
 
-The test suite has 98 tests:
+The test suite has 100 tests:
 
-- 32 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, and timing tests
+- 32 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, timing, and reset tests
 - 1 camera-uniform test
 - 8 rasterizer tests, including tone mapping, bucket equality, and particle size scaling
 - 6 sprite tests
 - 6 GPU glue tests
 - 6 theme tests, including theme modes
-- 39 application tests, including CLI, pacing, presets, screenshots, determinism, look controls, theme modes, orbit status, renderer status, and headless Metal frame checks for both themes, the GPU post pass, and half-resolution accumulation
+- 41 application tests, including CLI, pacing, presets, file save/load, screenshots, determinism, look controls, theme modes, orbit status, renderer status, reset, and headless Metal frame checks for both themes, the GPU post pass, and half-resolution accumulation
 
 ## License
 

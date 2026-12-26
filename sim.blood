@@ -584,6 +584,9 @@ pub fn HopalongSim.set_orbit_interval(mut sim: HopalongSim, value: f32) {
 /// Resets all settings to defaults and triggers a full rebuild.
 pub fn HopalongSim.reset_defaults(mut sim: HopalongSim) {
     sim.settings = SimSettings {}
+    sim.paused = false
+    sim.hold_orbit = false
+    sim.center_camera()
     sim.full_rebuild()
 }
 
