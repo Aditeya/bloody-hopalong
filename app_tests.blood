@@ -1331,3 +1331,10 @@ test "preset hues reproduce subset colors across different simulation seeds" {
         let _ = before
     }
 }
+
+test "app version matches the package manifest" {
+    provide { std.sys.Host } {
+        let manifest = std.sys.Fs.read_text("package.blood") catch { _ => { assert false; return } }
+        assert std.text.contains(manifest, "version: \"${APP_VERSION}\"")
+    }
+}
