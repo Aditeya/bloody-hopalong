@@ -13,7 +13,7 @@ pub extern service GpuParticles {
     fn configure(sets: u64, points_per_subset: u64) -> i32 = "hopalong_gpu_configure";
     fn set_points(set_index: u64, points: [f32], points_per_subset: u64) -> i32 = "hopalong_gpu_set_points";
     fn frame(meta: [f32], view_proj: [f32], camera: [f32], sprite_size: f32, fog_density: f32,
-             panel_rect: [f32], fps_rect: [f32], enabled: i32) -> i32 = "hopalong_gpu_frame";
+             particle_scale: f32, panel_rect: [f32], fps_rect: [f32], enabled: i32) -> i32 = "hopalong_gpu_frame";
 }
 
 /// True when the target has a usable GPU post-pass backend.
@@ -201,7 +201,7 @@ pub fn gpu_send_frame(mut s: AppState) -> i32 needs { GpuParticles } {
     let cam: [f32; 3] = [uniforms.camera_pos.x, uniforms.camera_pos.y, uniforms.camera_pos.z]
     let (panel, fps) = gpu_mask_rects(s)
     if GpuParticles.frame(
-        s.gpu_meta.view_of(), vp, cam, uniforms.sprite_size, uniforms.fog_density,
+        s.gpu_meta.view_of(), vp, cam, uniforms.sprite_size, uniforms.fog_density, uniforms.particle_scale,
         panel, fps, 1i32
     ) != 1 {
         s.gpu_cfg_ok = false

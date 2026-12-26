@@ -47,6 +47,10 @@ pub const SATURATION_MIN: f32 = 0.0
 pub const SATURATION_MAX: f32 = 1.0
 pub const FOG_MIN: f32 = 0.0002
 pub const FOG_MAX: f32 = 0.004
+pub const PARTICLE_SCALE_MIN: f32 = 0.5
+pub const PARTICLE_SCALE_MAX: f32 = 2.0
+pub const ORBIT_INTERVAL_MIN: f32 = 1.0
+pub const ORBIT_INTERVAL_MAX: f32 = 10.0
 
 pub const ORBIT_REGEN_INTERVAL: f32 = 3.0
 pub const ORBIT_HISTORY_MAX: u64 = 8
@@ -153,6 +157,10 @@ pub struct SimSettings {
     pub saturation: f32 = DEF_SATURATION
     /// Exponential fog density per world unit.
     pub fog_density: f32 = FOG_DENSITY
+    /// Particle billboard/splat size multiplier.
+    pub particle_scale: f32 = 1.0
+    /// Seconds between automatic orbit changes.
+    pub orbit_interval: f32 = ORBIT_REGEN_INTERVAL
 }
 
 /// One orbit version shared by every particle set baked at that epoch.
@@ -361,6 +369,20 @@ priv fn HopalongSim.init_particle_sets(mut sim: HopalongSim) {
     }
 }
 
+/// Automatic orbit interval in seconds, clamped to a safe positive value.
+pub fn HopalongSim.effective_orbit_interval(sim: HopalongSim) -> f32 {
+    let v = sim.settings.orbit_interval
+    if !std.f32.is_finite(v) || v <= 0.0 { return ORBIT_REGEN_INTERVAL }
+    std.f32.clamp(v, ORBIT_INTERVAL_MIN, ORBIT_INTERVAL_MAX)
+}
+
+/// Particle size multiplier, clamped to a safe positive value.
+pub fn HopalongSim.effective_particle_scale(sim: HopalongSim) -> f32 {
+    let v = sim.settings.particle_scale
+    if !std.f32.is_finite(v) || v <= 0.0 { return 1.0 }
+    std.f32.clamp(v, PARTICLE_SCALE_MIN, PARTICLE_SCALE_MAX)
+}
+
 /// Advances the simulation by the elapsed `dt` seconds.
 pub fn HopalongSim.update(mut sim: HopalongSim, dt: f32) {
     let step_dt = std.f32.min(dt, MAX_DT)
@@ -403,7 +425,7 @@ pub fn HopalongSim.update(mut sim: HopalongSim, dt: f32) {
     // Hold stops automatic regeneration, and a stopped simulation keeps its orbit.
     if !sim.hold_orbit && sim.settings.speed > 0.0 {
         sim.regen_timer += step_dt
-        if sim.regen_timer >= ORBIT_REGEN_INTERVAL {
+        if sim.regen_timer >= sim.effective_orbit_interval() {
             sim.regen_timer = 0.0
             sim.regenerate_orbit()
         }
@@ -547,6 +569,16 @@ pub fn HopalongSim.set_look(mut sim: HopalongSim, brightness: f32, saturation: f
     if std.f32.is_finite(saturation) { sim.settings.saturation = std.f32.clamp(saturation, SATURATION_MIN, SATURATION_MAX) }
     if std.f32.is_finite(fog_density) { sim.settings.fog_density = std.f32.clamp(fog_density, FOG_MIN, FOG_MAX) }
     sim.refresh_colors()
+}
+
+/// Sets the particle size multiplier, clamping and ignoring non-finite values.
+pub fn HopalongSim.set_particle_scale(mut sim: HopalongSim, value: f32) {
+    if std.f32.is_finite(value) { sim.settings.particle_scale = std.f32.clamp(value, PARTICLE_SCALE_MIN, PARTICLE_SCALE_MAX) }
+}
+
+/// Sets the automatic orbit interval in seconds, clamping and ignoring non-finite values.
+pub fn HopalongSim.set_orbit_interval(mut sim: HopalongSim, value: f32) {
+    if std.f32.is_finite(value) { sim.settings.orbit_interval = std.f32.clamp(value, ORBIT_INTERVAL_MIN, ORBIT_INTERVAL_MAX) }
 }
 
 /// Resets all settings to defaults and triggers a full rebuild.

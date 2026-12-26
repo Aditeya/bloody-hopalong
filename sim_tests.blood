@@ -427,3 +427,28 @@ test "set look clamps brightness, saturation, and fog and refreshes colors" {
     let u = build_uniforms(sim, 16.0 / 9.0)
     assert u.fog_density == FOG_MAX
 }
+
+test "effective orbit interval and particle scale guard and clamp" {
+    let sim = HopalongSim.with_seed(66)
+    assert sim.effective_orbit_interval() == ORBIT_REGEN_INTERVAL
+    sim.settings.orbit_interval = 99.0
+    assert sim.effective_orbit_interval() == ORBIT_INTERVAL_MAX
+    sim.settings.orbit_interval = -1.0
+    assert sim.effective_orbit_interval() == ORBIT_REGEN_INTERVAL
+    sim.settings.orbit_interval = std.f32.NAN
+    assert sim.effective_orbit_interval() == ORBIT_REGEN_INTERVAL
+    sim.settings.particle_scale = std.f32.NAN
+    assert sim.effective_particle_scale() == 1.0
+    sim.settings.particle_scale = 99.0
+    assert sim.effective_particle_scale() == PARTICLE_SCALE_MAX
+    sim.settings.particle_scale = 0.1
+    assert sim.effective_particle_scale() == PARTICLE_SCALE_MIN
+    // A custom interval triggers regeneration after that many seconds.
+    sim.set_orbit_interval(1.5)
+    sim.settings.speed = 100.0
+    sim.regen_timer = 1.49
+    let v0 = sim.orbit_version
+    sim.update(0.02)
+    assert sim.orbit_version == v0 + 1
+    assert sim.regen_timer == 0.0
+}

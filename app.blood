@@ -40,6 +40,8 @@ pub enum Msg {
     SetFog { value: f32 }
     SetThemeMode { index: u64 }
     CycleTheme
+    SetParticleSize { value: f32 }
+    SetOrbitInterval { value: f32 }
     Capture
     CopyPreset
     PastePreset
@@ -480,6 +482,8 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         Msg.SetThemeMode { index } => apply_theme_mode(mut s, ThemeMode.from_index(index))
         Msg.CycleTheme => apply_theme_mode(mut s, s.theme_mode.next())
+        Msg.SetParticleSize { value } => s.sim.set_particle_scale(value)
+        Msg.SetOrbitInterval { value } => s.sim.set_orbit_interval(value)
         Msg.Capture => s.capture_requested = true
         Msg.CopyPreset => s.preset_copy_requested = true
         Msg.PastePreset => s.preset_paste_requested = true
@@ -503,8 +507,15 @@ pub fn orbit_status(sim: HopalongSim) -> str {
     if sim.paused { return "Orbit ${pos}/${total} - paused" }
     if sim.hold_orbit { return "Orbit ${pos}/${total} - held" }
     if sim.settings.speed <= 0.0 { return "Orbit ${pos}/${total} - speed 0" }
-    let remaining = std.f32.max(ORBIT_REGEN_INTERVAL - sim.regen_timer, 0.0)
+    let remaining = std.f32.max(sim.effective_orbit_interval() - sim.regen_timer, 0.0)
     "Orbit ${pos}/${total} - next in ${format_fixed(remaining, 1)}s"
+}
+
+/// Renderer status line for the panel.
+pub fn renderer_status(gpu: bool, gpu_ready: bool) -> str {
+    if gpu && gpu_ready { return "Renderer: GPU (Metal)" }
+    if gpu { return "Renderer: GPU starting (CPU frame)" }
+    "Renderer: CPU (software)"
 }
 
 impl ui.App<Msg> for AppState {
@@ -659,6 +670,9 @@ priv fn draw_orbit_body(
     section_style: ui.StyleId,
 ) {
     v.text("adv_orbit", "Orbit", section_style)
+    slider_row(mut v, "interval_lbl", "orbit_interval", "Auto Change (s)", sim_settings.orbit_interval, "${format_fixed(sim_settings.orbit_interval, 1)}s",
+        ui.kit.SliderSpec { min: ORBIT_INTERVAL_MIN, max: ORBIT_INTERVAL_MAX, step: 0.5, width: slider_w }, theme, label_style, value_style,
+        |value| Msg.SetOrbitInterval { value })
     v.row("formula_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
         v.text("formula_lbl", "Formula", label_style)
         v.text("formula_val", formula.label(), value_style)
@@ -691,6 +705,9 @@ priv fn draw_orbit_body(
     slider_row(mut v, "fog_lbl", "fog", "Fog Density (x1000)", fog_shown, format_fixed(fog_shown, 1),
         ui.kit.SliderSpec { min: FOG_MIN * 1000.0, max: FOG_MAX * 1000.0, step: 0.1, width: slider_w }, theme, label_style, value_style,
         |value| Msg.SetFog { value: value / 1000.0 })
+    slider_row(mut v, "psize_lbl", "particle_size", "Particle Size", sim_settings.particle_scale, format_fixed(sim_settings.particle_scale, 2),
+        ui.kit.SliderSpec { min: PARTICLE_SCALE_MIN, max: PARTICLE_SCALE_MAX, step: 0.05, width: slider_w }, theme, label_style, value_style,
+        |value| Msg.SetParticleSize { value })
 }
 
 // ── Draw ───────────────────────────────────────────────────────────────────────
@@ -885,6 +902,7 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
                             if show_fps { .Checked } else { .Unchecked }, Msg.ToggleFps, theme)
                         ui.kit.checkbox(mut v, "gpu_particles", "GPU Particles",
                             if gpu { .Checked } else { .Unchecked }, Msg.ToggleGpu, theme)
+                        v.text("renderer_status", renderer_status(gpu, gpu_ready), muted_style)
 
                         // ── Actions ──
                         v.button_box("reset", "Reset Defaults", .Fill, .Fixed { pt: 28.0 }, reset_style, Msg.ResetDefaults)

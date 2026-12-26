@@ -159,14 +159,23 @@ test "bucketed band path matches the pre-bucket golden pixels" {
 }
 
 test "splat radius scales with buffer height and widens on ultrawide" {
-    let (x720, y720) = splat_radius(1280, 720)
+    let (x720, y720) = splat_radius(1280, 720, 1.0)
     assert x720 == 1 && y720 == 1
-    let (x1440, y1440) = splat_radius(2560, 1440)
+    let (x1440, y1440) = splat_radius(2560, 1440, 1.0)
     assert x1440 == 2 && y1440 == 2
-    let (xu, yu) = splat_radius(3440, 1440)
+    let (xu, yu) = splat_radius(3440, 1440, 1.0)
     assert yu == 2 && xu == 3
-    let (xt, yt) = splat_radius(0, 0)
+    let (xt, yt) = splat_radius(0, 0, 1.0)
     assert xt == 1 && yt == 1
+    // Particle size scales the radius and clamps to 0.5..2.0.
+    let (xbig, ybig) = splat_radius(2560, 1440, 2.0)
+    assert xbig == 4 && ybig == 4
+    let (xs, ys) = splat_radius(1280, 720, 0.5)
+    assert xs == 1 && ys == 1
+    let (xclamp, yclamp) = splat_radius(2560, 1440, 99.0)
+    assert xclamp == 4 && yclamp == 4
+    let (xnan, ynan) = splat_radius(2560, 1440, std.f32.NAN)
+    assert xnan == 2 && ynan == 2
     // A 1440p kernel is the 25-tap case.
     let s = Sprite.from_png(GALAXY_PNG)
     let k = s.kernel_weights(2560.0, 1440.0, x1440, y1440)
