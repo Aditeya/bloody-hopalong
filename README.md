@@ -183,46 +183,46 @@ The settings panel has these controls:
 6. The loop presents the same UI scene again while only the image texture changes. It rebuilds the scene only for input, theme, or overlay changes. The FPS text refreshes at 2 Hz (each 30 frames), not on each frame.
 7. Each 30 frames, `app.blood` asks the native probe for the system appearance. A change updates the palette and the window theme.
 8. The event loop uses a monotonic timer for the frame delta and paces frames against an absolute 60 Hz deadline (16.667 ms). A late frame does not sleep.
-9. GPU mode: `gpu.blood` uploads each shared `(snapshot version, subset)` point array once and points each set's metadata at its offset. `ffi/gpu_mac.m` uses one instanced billboard draw for each set. The vertex shader culls behind-camera and faint particles. The particle pass accumulates linear light into an RGBA16F offscreen texture. A composite pass applies the shared tone curve `c / (1 + c)` into the sRGB target. The shader discards particles behind the shared panel and FPS pill rectangles.
+9. GPU mode: `gpu.blood` uploads each shared `(snapshot version, subset)` point array once and points each set's metadata at its offset. `ffi/gpu_mac.m` draws one point primitive for each particle for each set. The vertex shader culls behind-camera and faint particles, converts sRGB color and fog once for each vertex, and sets the point size from the CPU radius. The particle pass accumulates linear light into an RGBA16F offscreen texture at full, half, or quarter resolution. A composite pass upsamples the texture and applies the shared tone curve `c / (1 + c)` into the sRGB target. The shader discards particles behind the shared panel and FPS pill rectangles.
 
 ## Performance
 
-The benchmark measures 2560×1440 frames on an Apple M1 Pro with 10 workers on macOS 27.2.1, Blood 0.0.19, commit `ad24ddb`:
+The benchmark measures 2560×1440 frames on an Apple M1 Pro with 10 workers on macOS 27.2.1, Blood 0.0.19, commit `927463f`:
 
 ```sh
 blood build && ./bloody_hopalong --bench
 ```
 
-The main sections use 101 warmed frames. The GPU sweep uses 31 samples for each count.
+The main sections use 101 warmed frames. The GPU sweep uses 31 samples for each count. Times are in microseconds.
 
-| Stage | p50 (µs) | p95 (µs) | p99 (µs) | Minimum (µs) |
-|-------|----------|----------|----------|--------------|
-| CPU render (project + splat, 196k) | 5580 | 6436 | 7056 | 4656 |
-| CPU clear + tone map (0 particles) | 1306 | 1721 | 1763 | 1229 |
-| CPU upload (`replace_image`) | 1169 | 1348 | 1432 | 925 |
-| CPU present (UI frame) | 1374 | 1851 | 3552 | 1139 |
-| CPU full frame (196k) | 9359 | 11526 | 25206 | 7684 |
-| CPU floor frame (0 particles) | 5116 | 6502 | 6977 | 4284 |
+| Stage | p50 | p95 | p99 | Minimum |
+|-------|-----|-----|-----|---------|
+| CPU render (project + splat, 196k) | 4779 | 5502 | 5658 | 4568 |
+| CPU clear + tone map (0 particles) | 1283 | 1328 | 1340 | 1233 |
+| CPU upload (`replace_image`) | 937 | 1217 | 1298 | 898 |
+| CPU present (UI frame) | 1225 | 2155 | 2688 | 1156 |
+| CPU full frame (196k) | 9552 | 12336 | 12754 | 7848 |
+| CPU floor frame (0 particles) | 4183 | 4688 | 4970 | 3910 |
 | GPU send (pack + upload) | 0 | 0 | 1 | 0 |
-| GPU full frame (196k) | 1956 | 2445 | 2525 | 1557 |
+| GPU full frame (196k) | 1347 | 1772 | 2059 | 1295 |
 
 GPU particle sweep (full frame, p50 / p95):
 
-| Particles | Sets × points | p50 (µs) | p95 (µs) |
-|-----------|---------------|----------|----------|
-| 196,000 | 7 × 7 × 4,000 | 1881 | 2514 |
-| 490,000 | 7 × 7 × 10,000 | 3777 | 4350 |
-| 980,000 | 7 × 7 × 20,000 | 6304 | 7341 |
-| 2,450,000 (old maximum) | 7 × 7 × 50,000 | 15665 | 17248 |
-| 5,000,000 (UI maximum) | 10 × 10 × 50,000 | 27040 | 30002 |
+| Particles | Sets × points | p50 (µs) | p95 (µs) | GPU pass (µs, last frame) |
+|-----------|---------------|----------|----------|-------------------|
+| 196,000 | 7 × 7 × 4,000 | 1359 | 1414 | 1051 |
+| 490,000 | 7 × 7 × 10,000 | 2135 | 2835 | 1784 |
+| 980,000 | 7 × 7 × 20,000 | 4253 | 4677 | 3894 |
+| 2,450,000 | 7 × 7 × 50,000 | 4895 | 5352 | 4426 |
+| 5,000,000 (UI maximum) | 10 × 10 × 50,000 | 5952 | 6478 | 5453 |
 
-- The same-run CPU baseline is 9359 µs. The 196k GPU frame is 4.78× faster than that baseline.
-- The 2,450,000-particle GPU frame has a p50 of 15.7 ms, which fits the 16.7 ms period of a 60 Hz display. The recorded 5,000,000-particle frame had a p50 of 27.0 ms, which does not fit 60 Hz. That run predates half-resolution accumulation above 2.5M particles and vertex-side sRGB conversion. A fresh 5M sweep could not be recorded under clean load because the shared host stalled `present` during the re-run (p50 6–13 ms against a 1.1 ms minimum).
-- CPU band sweep at 196k (render only): 10 bands = 7131 µs, 20 bands = 5352 µs, 40 bands = 5191 µs. The renderer derives the default band count from the worker count (2 bands for each worker).
-- Write bandwidth for a 64 MiB fill was 23.2 GB/s in this recorded run. The shared machine showed 23–87 GB/s across runs.
+- The same-run CPU baseline is 9552 µs. The 196k GPU frame is 7.09× faster than that baseline.
+- Both the 2,450,000-particle and 5,000,000-particle GPU frames have p95 below the 16.7 ms period of a 60 Hz display.
+- CPU band sweep at 196k (render only): 10 bands = 6727 µs, 20 bands = 4821 µs, 40 bands = 5208 µs. The renderer derives the default band count from the worker count (2 bands for each worker).
+- Write bandwidth for a 64 MiB fill was 33.0 GB/s in this recorded run.
 - A 1000× gain needs 13.4 µs per frame. That frame write alone needs 1100 GB/s of memory bandwidth. [docs/performance.md](docs/performance.md) has the stage measurements, the lower bounds, and the reproducibility steps.
 
-The GPU prototype sends a frame in under 1 µs when no set wraps. Orbit points live in shared Metal buffer slots, and each unique snapshot subset uploads one time. The whole 128 px galaxy sprite is filtered 4× to 32×32. The shader maps the same central sprite region as the CPU kernel. The soft halo and crisp core stay consistent between the two paths.
+The GPU prototype sends a frame in 0–1 µs when no set wraps. Orbit points live in shared Metal buffer slots, and each unique snapshot subset uploads one time. The GPU draws one point primitive for each particle and uses an RGBA16F accumulation texture at full resolution up to 2M particles, half resolution above 2M, and quarter resolution above 4M; the composite pass upsamples it with the linear sampler. The whole 128 px galaxy sprite is filtered 4× to 32×32, and the shader maps the same central sprite region as the CPU kernel, so the soft halo and crisp core stay consistent between the two paths.
 
 ## Theme support
 
