@@ -226,6 +226,8 @@ GPU particle sweep (full frame, p50 / p95):
 - Write bandwidth for a 64 MiB fill was 33.0 GB/s in this recorded run.
 - A 1000× gain needs 13.4 µs per frame. That frame write alone needs 1100 GB/s of memory bandwidth. [docs/performance.md](docs/performance.md) has the stage measurements, the lower bounds, and the reproducibility steps.
 
+This recorded run predates the deterministic-orbit change (`#48`), which only changes the initial subset offsets and keeps the renderer path unchanged. A clean re-run on later `main` was blocked by persistent host `present` stalls (p50 7.5–15 ms against a 1.2 ms minimum, while minimum GPU frames stayed about 1.3 ms). A headless 2560×1440 CPU/GPU comparison on current `main` with the same seed and steps measured a mean absolute channel difference of 4.87 levels, lit-pixel ratios of 28.91% (CPU) and 28.75% (GPU), 90.1% overlap, and a brightness ratio of 0.971.
+
 The GPU prototype sends a frame in 0–1 µs when no set wraps. Orbit points live in shared Metal buffer slots, and each unique snapshot subset uploads one time. The GPU draws one point primitive for each particle and uses an RGBA16F accumulation texture at full resolution up to 2M particles, half resolution above 2M, and quarter resolution above 4M; the composite pass upsamples it with the linear sampler. The whole 128 px galaxy sprite is filtered 4× to 32×32, and the shader maps the same central sprite region as the CPU kernel, so the soft halo and crisp core stay consistent between the two paths.
 
 ## Theme support
