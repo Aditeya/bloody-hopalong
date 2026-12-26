@@ -125,7 +125,8 @@ With mouse lock off, the pointer steers the camera. Drag on the canvas to pan th
 
 The settings panel has these controls:
 
-- Speed, rotation speed, field of view, orbit parameters `a` through `e`, and the formula selector, with numeric value readouts
+- Speed, rotation speed, and field of view sliders, with numeric value readouts
+- Orbit Parameters (Advanced): a collapsed box with the formula selector and orbit parameters `a` through `e`
 - Pause Simulation, Hold Orbit, Previous Orbit, and Next Orbit controls
 - Points per subset, subset count, and level count sliders
 - Mouse Locked and Center Camera check boxes with control hints
