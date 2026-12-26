@@ -1208,3 +1208,23 @@ test "reset defaults clears pause, hold, camera, pending sliders, and status" {
         assert s.sim.settings.points_per_subset == DEFAULT_POINTS_SUBSET
     }
 }
+
+test "cli help, version, and usage text cover every flag" {
+    let h = parse_args(["--help"])
+    assert h.help && !h.version
+    let h2 = parse_args(["-h"])
+    assert h2.help
+    let v = parse_args(["--version"])
+    assert v.version && !v.help
+    let usage = usage_text()
+    assert std.text.contains(usage, "--gpu")
+    assert std.text.contains(usage, "--cpu")
+    assert std.text.contains(usage, "--theme")
+    assert std.text.contains(usage, "--seed")
+    assert std.text.contains(usage, "--steps")
+    assert std.text.contains(usage, "--dt")
+    assert std.text.contains(usage, "--preset")
+    assert std.text.contains(usage, "--bench")
+    assert std.text.contains(usage, "--version")
+    assert std.text.contains(usage, APP_VERSION)
+}

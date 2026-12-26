@@ -5,7 +5,7 @@ It has a parallel CPU rasterizer and a Metal GPU post pass for macOS.
 
 ## Commands
 
-- `blood check` and `blood test` after edits (100 tests).
+- `blood check` and `blood test` after edits (101 tests).
 - `blood build` writes `./bloody_hopalong`.
 - `./bloody_hopalong --bench` runs the benchmark (percentiles, CPU band sweep, GPU particle sweep to 5M).
 - Deterministic headless run: `./bloody_hopalong --cpu --seed 42 --steps 5 --dt 0.016 --headless-render out.png`.
@@ -20,7 +20,7 @@ It has a parallel CPU rasterizer and a Metal GPU post pass for macOS.
 - `raster.blood`: chunked projection (512 particles), band buckets, u16 linear accumulation, 64K tone-map LUT, 3x3 at 720p / 5x5 at 1440p splats.
 - `sprite.blood`: `Sprite`, luminance sampling, and `kernel_weights` / `kernel9`.
 - `gpu.blood`: `GpuParticles` extern service, shared snapshot upload slots, `pack_gpu_meta_with`, GPU sprite filter.
-- `ffi/gpu_mac.m`: Metal post pass. Linear RGBA16F accumulation, composite tone map, per-set draws, prewarm, 4-slot metadata ring, shared panel/pill masks. The `blood_mac_set_post_pass` ABI is pinned to Blood 0.0.19 `pkg/ui/mac/ui_abi.h`.
+- `ffi/gpu_mac.m`: Metal post pass. Point primitives (one vertex per particle), adaptive RGBA16F accumulation (full up to 2M, half above 2M, quarter above 4M), composite tone map, prewarm, 4-slot metadata ring, shared panel/pill masks. The `blood_mac_set_post_pass` ABI is pinned to Blood 0.0.19 `pkg/ui/mac/ui_abi.h`.
 - `ffi/gpu_stub.c`: non-Mac GPU stubs (`available` and `prewarm` return 0, `frame` returns 0).
 - `preset.blood`: `hopalong-preset v1` text format, validation, clamping, and `apply_preset`.
 - `bench.blood`: `--bench`; uses `AppState.with_seed` and `frame_once`.

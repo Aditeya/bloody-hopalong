@@ -49,6 +49,8 @@ pub enum Msg {
     LoadPreset
 }
 
+/// Package version reported by `--version` (matches `package.blood`).
+pub const APP_VERSION: str = "0.1.0"
 /// Frame budget at 60 Hz in nanoseconds.
 pub const FRAME_NS: u64 = 16_666_667
 /// FPS overlay text refresh period in frames (2 Hz at 60 Hz).
@@ -142,6 +144,25 @@ pub struct CliOptions {
     pub dt: Option<f32> = .None
     pub preset_path: Option<str> = .None
     pub theme_mode: Option<ThemeMode> = .None
+    pub help: bool = false
+    pub version: bool = false
+}
+
+/// Command-line usage text printed by `--help`.
+pub fn usage_text() -> str {
+    let out = "bloody_hopalong ${APP_VERSION}\n"
+    out.push("Usage: bloody_hopalong [options]\n")
+    out.push("  --gpu / --cpu         Request or force the GPU or CPU renderer\n")
+    out.push("  --theme MODE          Theme mode: system, dark, or light\n")
+    out.push("  --seed N              Simulation seed for reproducible orbits\n")
+    out.push("  --steps N             Run N frames, then exit\n")
+    out.push("  --dt F                Fixed frame step in seconds (1/60..1/20)\n")
+    out.push("  --preset PATH         Load a preset text file before the first frame\n")
+    out.push("  --bench               Run the benchmark and exit\n")
+    out.push("  --help, -h            Print this help and exit\n")
+    out.push("  --version             Print the version and exit\n")
+    out.push("Host flags: --headless-render PATH --frames N\n")
+    out
 }
 
 priv fn parse_u64_opt(s: str) -> Option<u64> {
@@ -163,6 +184,10 @@ pub fn parse_args(args: [str]) -> CliOptions {
         let a = args[i]
         if a == "--bench" {
             opts.bench = true
+        } else if a == "--help" || a == "-h" {
+            opts.help = true
+        } else if a == "--version" {
+            opts.version = true
         } else if a == "--gpu" {
             opts.force_gpu = true
         } else if a == "--cpu" {
@@ -1063,6 +1088,8 @@ pub fn run(opts: CliOptions) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemePr
             let vp = scene.vp()
             if state.gpu != gpu_attached {
                 if state.gpu {
+                    // Compile pipelines before the first GPU frame even when GPU mode is toggled later.
+                    let _ = GpuParticles.prewarm()
                     if !gpu_sprite_sent {
                         if gpu_upload_sprite(state.raster.sprite) != 0 {
                             gpu_sprite_sent = true
