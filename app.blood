@@ -45,6 +45,8 @@ pub enum Msg {
     Capture
     CopyPreset
     PastePreset
+    SavePreset
+    LoadPreset
 }
 
 /// Frame budget at 60 Hz in nanoseconds.
@@ -257,7 +259,9 @@ pub struct AppState {
     pub capture_requested: bool
     pub preset_copy_requested: bool
     pub preset_paste_requested: bool
-    /// Last action status shown in the panel (screenshot, preset copy/paste).
+    pub preset_save_requested: bool
+    pub preset_load_requested: bool
+    /// Last action status shown in the panel (screenshot, preset copy/paste/save/load).
     pub status: str
 }
 
@@ -297,6 +301,8 @@ pub fn AppState.with_seed(seed: u64) -> AppState {
         capture_requested: false
         preset_copy_requested: false
         preset_paste_requested: false
+        preset_save_requested: false
+        preset_load_requested: false
         status: ""
     }
 }
@@ -414,6 +420,12 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.ResetDefaults => {
             s.sim.reset_defaults()
             s.theme_mode = ThemeMode.System
+            s.pending_points = 0
+            s.pending_subsets = 0
+            s.pending_levels = 0
+            s.pending_frames = 0
+            s.dragging = false
+            s.status = ""
         }
         Msg.ToggleMouseLock => s.sim.settings.mouse_locked = !s.sim.settings.mouse_locked
         Msg.CenterCamera => s.sim.center_camera()
@@ -487,6 +499,8 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.Capture => s.capture_requested = true
         Msg.CopyPreset => s.preset_copy_requested = true
         Msg.PastePreset => s.preset_paste_requested = true
+        Msg.SavePreset => s.preset_save_requested = true
+        Msg.LoadPreset => s.preset_load_requested = true
     }
 }
 
@@ -911,6 +925,10 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
                             v.button_box("copy_preset", "Copy Preset", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.CopyPreset)
                             v.button_box("paste_preset", "Paste Preset", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.PastePreset)
                         })
+                        v.row("preset_file_row", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }, |mut v| {
+                            v.button_box("save_preset", "Save Preset", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.SavePreset)
+                            v.button_box("load_preset", "Load Preset", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.LoadPreset)
+                        })
                         if s.status.len() > 0 {
                             v.text("status", s.status, muted_style)
                         }
@@ -1096,6 +1114,25 @@ pub fn run(opts: CliOptions) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemePr
                         .None => state.status = "Invalid preset"
                     }
                     .None => state.status = "Clipboard empty"
+                }
+                scene.invalidate()
+            }
+            if state.preset_save_requested {
+                state.preset_save_requested = false
+                let _ = save_preset_file(mut state)
+                scene.invalidate()
+            }
+            if state.preset_load_requested {
+                state.preset_load_requested = false
+                match load_preset_file() {
+                    .Some(p) => {
+                        apply_preset(mut state, p)
+                        if state.theme_mode is .System {
+                            state.theme = system_theme()
+                        }
+                        let _ = sh.set_theme(state.theme)
+                    }
+                    .None => state.status = "Preset load failed"
                 }
                 scene.invalidate()
             }

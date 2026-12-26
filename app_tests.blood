@@ -843,8 +843,11 @@ test "preset apply sets settings, orbit, theme, and gpu mode" {
         let cmds = ui.Cmds.new<Msg>()
         update(mut s, .CopyPreset, mut cmds)
         update(mut s, .PastePreset, mut cmds)
+        update(mut s, .SavePreset, mut cmds)
+        update(mut s, .LoadPreset, mut cmds)
         update(mut s, .Capture, mut cmds)
         assert s.preset_copy_requested && s.preset_paste_requested && s.capture_requested
+        assert s.preset_save_requested && s.preset_load_requested
     }
 }
 
@@ -1145,5 +1148,63 @@ test "particle size, orbit interval, and renderer status controls" {
         update(mut s, .ResetDefaults, mut cmds)
         assert s.sim.settings.particle_scale == 1.0
         assert s.sim.settings.orbit_interval == ORBIT_REGEN_INTERVAL
+    }
+}
+
+test "preset file save and load round-trip through the filesystem" {
+    provide { std.sys.Clock.Live, std.sys.MemFs } {
+        let s = AppState.with_seed(67)
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .SetThemeMode { index: 2 }, mut cmds)
+        update(mut s, .SetBrightness { value: 0.75 }, mut cmds)
+        update(mut s, .SetParticleSize { value: 1.5 }, mut cmds)
+        update(mut s, .SetOrbitInterval { value: 4.0 }, mut cmds)
+        s.sim.settings.subset_count = 3
+        s.sim.settings.level_count = 2
+        s.sim.settings.points_per_subset = 1000
+        s.sim.full_rebuild()
+        assert save_preset_file(mut s)
+        assert s.status == "Saved hopalong.preset"
+        let loaded = load_preset_file()
+        let .Some(p) = loaded else { assert false; return }
+        let target = AppState.with_seed(68)
+        apply_preset(mut target, p)
+        assert target.sim.settings.brightness == 0.75
+        assert target.sim.settings.particle_scale == 1.5
+        assert target.sim.settings.orbit_interval == 4.0
+        assert target.sim.settings.subset_count == 3
+        assert target.sim.settings.level_count == 2
+        assert target.sim.particle_sets.len() == 6
+        assert target.theme is ui.tokens.Theme.Light && target.theme_mode is .Light
+        assert target.status == "Preset applied"
+        // Missing file reports load failure.
+        std.sys.Fs.write(PRESET_PATH, std.bytes.of_str("garbage")) catch { _ => {} }
+        assert load_preset_file() is .None
+    }
+}
+
+test "reset defaults clears pause, hold, camera, pending sliders, and status" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.with_seed(69)
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .TogglePause, mut cmds)
+        update(mut s, .HoldOrbit, mut cmds)
+        update(mut s, .SetPointsK { value: 2.0 }, mut cmds)
+        update(mut s, .SetThemeMode { index: 1 }, mut cmds)
+        s.sim.camera_x = 50.0
+        s.sim.camera_y = -30.0
+        s.sim.mouse_x = 10.0
+        s.sim.mouse_y = 20.0
+        s.dragging = true
+        s.status = "Saved hopalong.png"
+        update(mut s, .ResetDefaults, mut cmds)
+        assert !s.sim.paused && !s.sim.hold_orbit
+        assert s.sim.camera_x == 0.0 && s.sim.camera_y == 0.0
+        assert s.sim.mouse_x == 0.0 && s.sim.mouse_y == 0.0
+        assert s.pending_points == 0 && s.pending_frames == 0
+        assert s.theme_mode is .System
+        assert !s.dragging
+        assert s.status == ""
+        assert s.sim.settings.points_per_subset == DEFAULT_POINTS_SUBSET
     }
 }

@@ -2,6 +2,7 @@
 namespace bloody_hopalong
 
 pub const PRESET_HEADER: str = "hopalong-preset v1"
+pub const PRESET_PATH: str = "hopalong.preset"
 
 pub struct Preset {
     pub settings: SimSettings
@@ -183,4 +184,20 @@ pub fn apply_preset(mut s: AppState, p: Preset) {
         s.gpu_dirty = true
     }
     s.status = "Preset applied"
+}
+
+/// Writes the current app state preset to `PRESET_PATH` and records the status.
+pub fn save_preset_file(mut s: AppState) -> bool needs { std.sys.Fs } {
+    let p = Preset.from_app(s)
+    let text = p.to_text()
+    let ok = true
+    try { std.sys.Fs.write(PRESET_PATH, std.bytes.of_str(text))? } catch { _ => { ok = false } }
+    s.status = if ok { "Saved hopalong.preset" } else { "Save failed" }
+    ok
+}
+
+/// Reads and validates the preset file at `PRESET_PATH`.
+pub fn load_preset_file() -> Option<Preset> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(PRESET_PATH) catch { _ => { return .None } }
+    Preset.from_text(text)
 }
