@@ -105,6 +105,23 @@ The prototype (`./bloody_hopalong --bench` prints the GPU sections) draws partic
 - The FPS overlay is a rounded pill sized from its text. The particle shader masks the full panel rectangle and the full pill rectangle from shared layout helpers, so the mask cannot drift from the UI.
 - The prototype uses the Mac host post-pass callback `blood_mac_set_post_pass`. The type is pinned to the Blood 0.0.19 `pkg/ui/mac/ui_abi.h` ABI with a compile-time assertion in `ffi/gpu_mac.m`. Other targets use `ffi/gpu_stub.c`, which draws nothing, and `--bench` skips the GPU sections with a message.
 
+## CPU/GPU visual parity
+
+On current `main` with deterministic orbit shape, a headless 2560×1440 comparison used the same `--seed 42 --steps 3 --dt 0.016` command for `--cpu` and `--gpu`:
+
+| Metric | CPU | GPU |
+|--------|-----|-----|
+| Mean absolute channel difference (GPU vs CPU) | 4.87 levels | |
+| Lit pixels (channel > 16) | 28.91% | 28.75% |
+| Lit pixels shared with CPU | | 90.1% of CPU lit |
+| Mean brightness ratio (GPU / CPU) | | 0.971 |
+
+The automated test `gpu frame matches cpu frame for a fixed seeded scene` compares a frozen 196k scene at 640×360 and asserts a mean channel difference below 18 levels and lit overlap above 60% (observed 13.2 levels and 87.4%).
+
+## Reproducibility of the recorded run
+
+The recorded run is from code commit `927463f` (merged as `944f86c`). Later commits add deterministic orbit shape, look controls, and preset file support; the renderer path is unchanged. Re-runs on later `main` during this session could not be recorded cleanly because the shared host stalled `present` (p50 7.5–15 ms against a 1.2 ms minimum) while the minimum GPU frames stayed about 1.3 ms. Run `./bloody_hopalong --bench` on an idle machine to refresh the numbers.
+
 ## Limits of this evidence
 
 - No measurement can show absolute optimality. These numbers are measured lower bounds for this pipeline on this machine.
