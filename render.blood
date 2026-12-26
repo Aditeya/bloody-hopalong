@@ -20,7 +20,7 @@ pub fn build_uniforms(sim: HopalongSim, aspect: f32) -> Uniforms {
         view_proj: math.Mat4.mul(proj, view)
         camera_pos: cam_pos
         sprite_size: SPRITE_SIZE
-        fog_density: FOG_DENSITY
+        fog_density: sim.settings.fog_density
         points_per_subplot: sim.settings.points_per_subset.to_u32()
         total_sets: sim.particle_sets.len().to_u32()
     }

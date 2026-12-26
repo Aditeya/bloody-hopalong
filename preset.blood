@@ -8,6 +8,7 @@ pub struct Preset {
     pub orbit_params: OrbitParams
     pub formula: OrbitFormula
     pub theme: ui.tokens.Theme
+    pub theme_mode: ThemeMode
     pub gpu: bool
 }
 
@@ -17,6 +18,7 @@ pub fn Preset.default() -> Preset {
         orbit_params: OrbitParams {}
         formula: .Sqrt
         theme: .Dark
+        theme_mode: .Dark
         gpu: false
     }
 }
@@ -27,6 +29,7 @@ pub fn Preset.from_app(s: AppState) -> Preset {
         orbit_params: s.sim.orbit_params
         formula: s.sim.formula
         theme: s.theme
+        theme_mode: s.theme_mode
         gpu: s.gpu
     }
 }
@@ -41,6 +44,9 @@ pub fn Preset.to_text(p: Preset) -> str {
     out.push("subsets=${p.settings.subset_count}\n")
     out.push("levels=${p.settings.level_count}\n")
     out.push("mouse_locked=${if p.settings.mouse_locked { "1" } else { "0" }}\n")
+    out.push("brightness=${p.settings.brightness}\n")
+    out.push("saturation=${p.settings.saturation}\n")
+    out.push("fog=${p.settings.fog_density}\n")
     out.push("a=${p.orbit_params.a}\n")
     out.push("b=${p.orbit_params.b}\n")
     out.push("c=${p.orbit_params.c}\n")
@@ -48,6 +54,7 @@ pub fn Preset.to_text(p: Preset) -> str {
     out.push("e=${p.orbit_params.e}\n")
     out.push("formula=${p.formula.label()}\n")
     out.push("theme=${if p.theme is .Dark { "dark" } else { "light" }}\n")
+    out.push("theme_mode=${p.theme_mode.label()}\n")
     out.push("gpu=${if p.gpu { "1" } else { "0" }}\n")
     out
 }
@@ -74,6 +81,7 @@ pub fn Preset.from_text(text: str) -> Option<Preset> {
     let p = Preset.default()
     let lines = std.text.lines(text)
     let saw_header = false
+    let saw_theme_mode = false
     for i in 0..lines.len() {
         let line = std.text.trim(lines[i])
         if line.len() == 0 { continue }
@@ -105,6 +113,15 @@ pub fn Preset.from_text(text: str) -> Option<Preset> {
             p.settings.level_count = std.num.min<u64>(std.num.max<u64>(v, LEVELS_MIN), LEVELS_MAX)
         } else if key == "mouse_locked" {
             p.settings.mouse_locked = preset_bool(val) ?? return .None
+        } else if key == "brightness" {
+            let v = preset_f32(val) ?? return .None
+            p.settings.brightness = std.f32.clamp(v, BRIGHTNESS_MIN, BRIGHTNESS_MAX)
+        } else if key == "saturation" {
+            let v = preset_f32(val) ?? return .None
+            p.settings.saturation = std.f32.clamp(v, SATURATION_MIN, SATURATION_MAX)
+        } else if key == "fog" {
+            let v = preset_f32(val) ?? return .None
+            p.settings.fog_density = std.f32.clamp(v, FOG_MIN, FOG_MAX)
         } else if key == "a" || key == "b" || key == "c" || key == "d" || key == "e" {
             let v = preset_f32(val) ?? return .None
             let cur = p.orbit_params
@@ -122,11 +139,20 @@ pub fn Preset.from_text(text: str) -> Option<Preset> {
             }
         } else if key == "theme" {
             if val == "dark" { p.theme = .Dark } else if val == "light" { p.theme = .Light } else { return .None }
+        } else if key == "theme_mode" {
+            match ThemeMode.from_label(val) {
+                .Some(m) => { p.theme_mode = m; saw_theme_mode = true }
+                .None => return .None
+            }
         } else if key == "gpu" {
             p.gpu = preset_bool(val) ?? return .None
         }
     }
     if !saw_header { return .None }
+    // Old presets have only `theme`; pin that theme instead of following the system.
+    if !saw_theme_mode {
+        p.theme_mode = if p.theme is .Dark { ThemeMode.Dark } else { ThemeMode.Light }
+    }
     p.orbit_params = p.orbit_params.sanitized()
     .Some(move p)
 }
@@ -142,6 +168,7 @@ pub fn apply_preset(mut s: AppState, p: Preset) {
     s.sim.apply_orbit_params(p.orbit_params, p.formula)
     s.sim.settings.mouse_locked = mouse_locked
     s.theme = p.theme
+    s.theme_mode = p.theme_mode
     if s.gpu != p.gpu {
         s.gpu = p.gpu
         s.gpu_ready = false

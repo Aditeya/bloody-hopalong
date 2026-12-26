@@ -41,6 +41,12 @@ pub const SUBSETS_MIN: u64 = 1
 pub const SUBSETS_MAX: u64 = 10
 pub const LEVELS_MIN: u64 = 1
 pub const LEVELS_MAX: u64 = 10
+pub const BRIGHTNESS_MIN: f32 = 0.25
+pub const BRIGHTNESS_MAX: f32 = 3.0
+pub const SATURATION_MIN: f32 = 0.0
+pub const SATURATION_MAX: f32 = 1.0
+pub const FOG_MIN: f32 = 0.0002
+pub const FOG_MAX: f32 = 0.004
 
 pub const ORBIT_REGEN_INTERVAL: f32 = 3.0
 pub const ORBIT_HISTORY_MAX: u64 = 8
@@ -141,6 +147,12 @@ pub struct SimSettings {
     pub subset_count: u64 = DEFAULT_SUBSETS
     pub level_count: u64 = DEFAULT_LEVELS
     pub mouse_locked: bool = true
+    /// HSV value used for particle colors.
+    pub brightness: f32 = DEF_BRIGHTNESS
+    /// HSV saturation used for particle colors.
+    pub saturation: f32 = DEF_SATURATION
+    /// Exponential fog density per world unit.
+    pub fog_density: f32 = FOG_DENSITY
 }
 
 /// One orbit version shared by every particle set baked at that epoch.
@@ -332,6 +344,8 @@ priv fn HopalongSim.init_particle_sets(mut sim: HopalongSim) {
                 - (subset.to_f32() * LEVEL_DEPTH / num_subsets.to_f32())
                 + SCALE_FACTOR / 2.0
             let hue = if subset < sim.hue_values.len() { sim.hue_values[subset] } else { 0.0 }
+            let sat = sim.settings.saturation
+            let bright = sim.settings.brightness
             sim.particle_sets.push(ParticleSetState {
                 z_position: z
                 z_rotation: 0.0
@@ -339,7 +353,7 @@ priv fn HopalongSim.init_particle_sets(mut sim: HopalongSim) {
                 subset_index: subset
                 level_index: level
                 hue
-                cached_color: hsv_to_rgba_u8(hue, DEF_SATURATION, DEF_BRIGHTNESS)
+                cached_color: hsv_to_rgba_u8(hue, sat, bright)
                 baked_slot: sim.latest_baked_slot
                 baked_version: sim.orbit_version
             })
@@ -379,7 +393,7 @@ pub fn HopalongSim.update(mut sim: HopalongSim, dt: f32) {
                 ps.baked_version = sim.orbit_version
                 if idx < sim.hue_values.len() {
                     ps.hue = sim.hue_values[idx]
-                    ps.cached_color = hsv_to_rgba_u8(ps.hue, DEF_SATURATION, DEF_BRIGHTNESS)
+                    ps.cached_color = hsv_to_rgba_u8(ps.hue, sim.settings.saturation, sim.settings.brightness)
                 }
                 ps.needs_update = false
             }
@@ -516,6 +530,23 @@ pub fn HopalongSim.apply_orbit_params(mut sim: HopalongSim, params: OrbitParams,
     sim.orbit_history.clear()
     sim.orbit_history.push(sim.current_snapshot())
     sim.history_pos = 0
+}
+
+/// Recomputes cached particle colors after brightness or saturation changes.
+pub fn HopalongSim.refresh_colors(mut sim: HopalongSim) {
+    let sat = std.f32.clamp(sim.settings.saturation, SATURATION_MIN, SATURATION_MAX)
+    let bright = std.f32.clamp(sim.settings.brightness, BRIGHTNESS_MIN, BRIGHTNESS_MAX)
+    for ps in mut sim.particle_sets {
+        ps.cached_color = hsv_to_rgba_u8(ps.hue, sat, bright)
+    }
+}
+
+/// Sets brightness, saturation, and fog together, clamping values and refreshing colors.
+pub fn HopalongSim.set_look(mut sim: HopalongSim, brightness: f32, saturation: f32, fog_density: f32) {
+    if std.f32.is_finite(brightness) { sim.settings.brightness = std.f32.clamp(brightness, BRIGHTNESS_MIN, BRIGHTNESS_MAX) }
+    if std.f32.is_finite(saturation) { sim.settings.saturation = std.f32.clamp(saturation, SATURATION_MIN, SATURATION_MAX) }
+    if std.f32.is_finite(fog_density) { sim.settings.fog_density = std.f32.clamp(fog_density, FOG_MIN, FOG_MAX) }
+    sim.refresh_colors()
 }
 
 /// Resets all settings to defaults and triggers a full rebuild.

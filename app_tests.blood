@@ -544,7 +544,7 @@ test "slider readouts use stable units and formats" {
 
 test "shortcut list fits the 720p panel in two columns" {
     let list = shortcut_list()
-    assert list.len() == 14
+    assert list.len() == 15
     for i in 0..list.len() {
         assert list[i].len() > 3
         for j in (i + 1)..list.len() { assert list[i] != list[j] }
@@ -560,8 +560,9 @@ test "shortcut list fits the 720p panel in two columns" {
     assert list[5] == "N  Next orbit"
     assert list[6] == "P  Prev orbit"
     assert list[11] == "G  GPU particles"
-    assert list[12] == "S  Screenshot"
-    assert list[13] == "Q  Quit"
+    assert list[12] == "T  Theme mode"
+    assert list[13] == "S  Screenshot"
+    assert list[14] == "Q  Quit"
 }
 
 test "pause, hold, next, and previous orbit messages" {
@@ -677,6 +678,11 @@ test "cli options parse seed, fixed step, and preset flags" {
     let clamped = parse_args(["--dt", "9.0"])
     let .Some(cdt) = clamped.dt else { assert false; return }
     assert cdt == MAX_DT
+    let themed = parse_args(["--theme", "light"])
+    let .Some(tm) = themed.theme_mode else { assert false; return }
+    assert tm is .Light
+    let bad_theme = parse_args(["--theme", "blue"])
+    assert bad_theme.theme_mode is .None
 }
 
 test "same seed and fixed step sequence produces identical pixels" {
@@ -739,6 +745,10 @@ test "preset text round-trips and clamps invalid fields" {
     p.orbit_params = OrbitParams { a: -12.345678, b: 0.75, c: 11.5, d: 3.25, e: 6.125 }
     p.formula = .FourthRoot
     p.theme = ui.tokens.Theme.Light
+    p.theme_mode = .System
+    p.settings.brightness = 1.25
+    p.settings.saturation = 0.5
+    p.settings.fog_density = 0.0015
     p.gpu = true
     let text = p.to_text()
     assert std.text.starts_with(text, PRESET_HEADER)
@@ -751,24 +761,33 @@ test "preset text round-trips and clamps invalid fields" {
     assert q.settings.subset_count == p.settings.subset_count
     assert q.settings.level_count == p.settings.level_count
     assert !q.settings.mouse_locked
+    assert q.settings.brightness == 1.25
+    assert q.settings.saturation == 0.5
+    assert q.settings.fog_density == 0.0015
     assert q.orbit_params.a == p.orbit_params.a && q.orbit_params.b == p.orbit_params.b
     assert q.orbit_params.c == p.orbit_params.c && q.orbit_params.d == p.orbit_params.d
     assert q.orbit_params.e == p.orbit_params.e
     assert q.formula is .FourthRoot
     assert q.theme is .Light
+    assert q.theme_mode is .System
     assert q.gpu
 
     // Out-of-range values clamp; missing fields keep defaults.
-    let loose = "${PRESET_HEADER}\nspeed=99999\nfov=-5\npoints=999999\nsubsets=0\nlevels=99\nb=100\nc=-100\nformula=log\n"
+    let loose = "${PRESET_HEADER}\nspeed=99999\nfov=-5\npoints=999999\nsubsets=0\nlevels=99\nb=100\nc=-100\nbrightness=99\nsaturation=-5\nfog=99\ntheme=light\nformula=log\n"
     let .Some(c) = Preset.from_text(loose) else { assert false; return }
     assert c.settings.speed == SPEED_MAX
     assert c.settings.camera_fov == FOV_MIN
     assert c.settings.points_per_subset == POINTS_MAX
     assert c.settings.subset_count == SUBSETS_MIN
     assert c.settings.level_count == LEVELS_MAX
+    assert c.settings.brightness == BRIGHTNESS_MAX
+    assert c.settings.saturation == SATURATION_MIN
+    assert c.settings.fog_density == FOG_MAX
     assert c.orbit_params.b == B_RANGE_HI && c.orbit_params.c == C_RANGE_LO
     assert c.formula is .Log
     assert c.settings.rotation_speed == DEFAULT_ROTATION_SPEED
+    // A v1 preset without theme_mode pins its theme.
+    assert c.theme_mode is .Light
 
     // Invalid header, syntax, NaN, and enum text are rejected.
     assert Preset.from_text("bad header\nspeed=1") is .None
@@ -776,6 +795,7 @@ test "preset text round-trips and clamps invalid fields" {
     assert Preset.from_text("${PRESET_HEADER}\nspeed=nan") is .None
     assert Preset.from_text("${PRESET_HEADER}\nformula=cubic") is .None
     assert Preset.from_text("${PRESET_HEADER}\ntheme=blue") is .None
+    assert Preset.from_text("${PRESET_HEADER}\ntheme_mode=neon") is .None
     assert Preset.from_text("${PRESET_HEADER}\nnoequals") is .None
     assert Preset.from_text("") is .None
 }
@@ -791,15 +811,22 @@ test "preset apply sets settings, orbit, theme, and gpu mode" {
         p.orbit_params = OrbitParams { a: 5.0, b: 1.0, c: 8.0, d: 2.0, e: 3.0 }
         p.formula = .Log
         p.theme = ui.tokens.Theme.Light
+        p.theme_mode = .System
+        p.settings.brightness = 0.5
+        p.settings.saturation = 0.25
+        p.settings.fog_density = 0.002
         p.gpu = true
         let v0 = s.sim.orbit_version
         apply_preset(mut s, p)
         assert s.sim.settings.speed == 600.0
         assert s.sim.settings.points_per_subset == 2000
+        assert s.sim.settings.brightness == 0.5
+        assert s.sim.settings.saturation == 0.25
+        assert s.sim.settings.fog_density == 0.002
         assert s.sim.particle_sets.len() == 6
         assert s.sim.orbit_params.a == 5.0 && s.sim.formula is .Log
         assert s.sim.orbit_version == v0 + 1
-        assert s.theme is .Light
+        assert s.theme is .Light && s.theme_mode is .System
         assert s.gpu && s.gpu_dirty && !s.gpu_ready
         assert s.status == "Preset applied"
         // Panel actions request preset copy/paste.
@@ -1000,4 +1027,82 @@ test "gpu half-resolution accumulation renders a dense scene above 2.5M particle
         }
         assert lit > 2000
     }
+}
+
+test "look setters clamp values, refresh colors, and update uniforms" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.with_seed(61)
+        let cmds = ui.Cmds.new<Msg>()
+        let c0 = s.sim.particle_sets[0].cached_color
+        update(mut s, .SetBrightness { value: 0.5 }, mut cmds)
+        assert s.sim.settings.brightness == 0.5
+        let c1 = s.sim.particle_sets[0].cached_color
+        assert c1[0] <= c0[0] && c1[1] <= c0[1] && c1[2] <= c0[2]
+        assert c1[0] < c0[0] || c1[1] < c0[1] || c1[2] < c0[2]
+        update(mut s, .SetBrightness { value: 99.0 }, mut cmds)
+        assert s.sim.settings.brightness == BRIGHTNESS_MAX
+        update(mut s, .SetBrightness { value: -99.0 }, mut cmds)
+        assert s.sim.settings.brightness == BRIGHTNESS_MIN
+        update(mut s, .SetBrightness { value: std.f32.NAN }, mut cmds)
+        assert s.sim.settings.brightness == BRIGHTNESS_MIN
+        update(mut s, .SetBrightness { value: 1.0 }, mut cmds)
+        update(mut s, .SetSaturation { value: 0.0 }, mut cmds)
+        let gray = s.sim.particle_sets[0].cached_color
+        assert gray[0] == gray[1] && gray[1] == gray[2]
+        update(mut s, .SetSaturation { value: 5.0 }, mut cmds)
+        assert s.sim.settings.saturation == SATURATION_MAX
+        update(mut s, .SetFog { value: 1.0 }, mut cmds)
+        assert s.sim.settings.fog_density == FOG_MAX
+        update(mut s, .SetFog { value: 0.0 }, mut cmds)
+        assert s.sim.settings.fog_density == FOG_MIN
+        update(mut s, .SetFog { value: 0.0015 }, mut cmds)
+        let u = build_uniforms(s.sim, 16.0 / 9.0)
+        assert u.fog_density == 0.0015
+        update(mut s, .SetThemeMode { index: 2 }, mut cmds)
+        assert s.theme_mode is .Light
+        update(mut s, .ResetDefaults, mut cmds)
+        assert s.sim.settings.brightness == DEF_BRIGHTNESS
+        assert s.sim.settings.saturation == DEF_SATURATION
+        assert s.sim.settings.fog_density == FOG_DENSITY
+        assert s.theme_mode is .System
+    }
+}
+
+test "theme mode messages and cycle update fixed themes" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.with_seed(62)
+        let cmds = ui.Cmds.new<Msg>()
+        assert s.theme_mode is .System
+        update(mut s, .SetThemeMode { index: 2 }, mut cmds)
+        assert s.theme_mode is .Light && s.theme is .Light
+        update(mut s, .SetThemeMode { index: 1 }, mut cmds)
+        assert s.theme_mode is .Dark && s.theme is .Dark
+        update(mut s, .CycleTheme, mut cmds)
+        assert s.theme_mode is .Light && s.theme is .Light
+        update(mut s, .CycleTheme, mut cmds)
+        assert s.theme_mode is .System
+        update(mut s, .CycleTheme, mut cmds)
+        assert s.theme_mode is .Dark && s.theme is .Dark
+        update(mut s, .SetThemeMode { index: 99 }, mut cmds)
+        assert s.theme_mode is .System
+    }
+}
+
+test "orbit status reports history position and countdown" {
+    let sim = HopalongSim.with_seed(63)
+    assert orbit_status(sim) == "Orbit 1/1 - next in 3.0s"
+    sim.regen_timer = 1.25
+    assert orbit_status(sim) == "Orbit 1/1 - next in 1.8s"
+    sim.hold_orbit = true
+    assert orbit_status(sim) == "Orbit 1/1 - held"
+    sim.hold_orbit = false
+    sim.paused = true
+    assert orbit_status(sim) == "Orbit 1/1 - paused"
+    sim.paused = false
+    sim.settings.speed = 0.0
+    assert orbit_status(sim) == "Orbit 1/1 - speed 0"
+    sim.settings.speed = DEFAULT_SPEED
+    sim.regenerate_orbit()
+    sim.regen_timer = 0.0
+    assert orbit_status(sim) == "Orbit 2/2 - next in 3.0s"
 }

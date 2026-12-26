@@ -12,11 +12,12 @@ A real-time Barry Martin Hopalong orbit visualizer written in Blood. It is a rem
 - It replicates the orbit across depth levels and color subsets. The default configuration has 7 levels and 7 subsets, with 4000 points for each set (196,000 particles).
 - It moves all particle sets toward the camera. A set that passes the camera goes back to the far end of the tunnel.
 - It generates a new orbit each 3 seconds. Each set accepts the new orbit data when it next goes past the camera.
-- You can edit orbit parameters `a` through `e` and select the formula variant in the panel.
-- You can pause the simulation, hold the current orbit, and move to the previous or next orbit.
+- You can edit orbit parameters `a` through `e`, select the formula variant, and adjust brightness, saturation, and fog density in the collapsed Advanced Settings box.
+- You can pause the simulation, hold the current orbit, and move to the previous or next orbit. The panel shows the orbit position and the countdown to the next orbit.
+- You can follow the desktop appearance or pin the dark or light theme from the panel, the `T` key, or `--theme`.
 - You can save a clean PNG screenshot and share presets through the clipboard or the `--preset` CLI option.
 - It draws the settings panel, slider value readouts, the FPS overlay, and a compact two-column shortcut list.
-- It follows the system desktop appearance. The settings panel uses a dark palette in dark mode and a light palette in light mode.
+- It follows the system desktop appearance by default. The settings panel uses a dark palette in dark mode and a light palette in light mode.
 
 ## Requirements
 
@@ -51,6 +52,7 @@ On macOS with a Metal device, the application starts in GPU mode and uses the CP
 | `--steps N` | Run N frames, then exit |
 | `--dt F` | Use the fixed frame step F seconds (clamped to 1/60..1/20) |
 | `--preset PATH` | Load a preset text file before the first frame |
+| `--theme MODE` | Set the theme mode: `system`, `dark`, or `light` |
 | `--bench` | Run the benchmark and print percentiles and sweeps |
 
 At startup, the application prints the active seed, formula, orbit parameters, and GPU mode to stderr.
@@ -83,6 +85,9 @@ points=4000
 subsets=7
 levels=7
 mouse_locked=1
+brightness=1
+saturation=0.8
+fog=0.001
 a=1.25
 b=0.85
 c=10.5
@@ -90,10 +95,11 @@ d=4.2
 e=5.1
 formula=sqrt
 theme=dark
+theme_mode=dark
 gpu=1
 ```
 
-`formula` is `sqrt`, `root4`, or `log`. `theme` is `dark` or `light`. Boolean fields accept `0`, `1`, `true`, or `false`. Import rejects a bad header, syntax errors, non-finite numbers, and invalid enum text. Import clamps all numeric values to their valid ranges, and missing keys keep their default values. Use the file with `--preset my.preset`.
+`formula` is `sqrt`, `root4`, or `log`. `theme` is `dark` or `light`. `theme_mode` is `system`, `dark`, or `light`; a preset without `theme_mode` pins the theme given by `theme`. Boolean fields accept `0`, `1`, `true`, or `false`. Import rejects a bad header, syntax errors, non-finite numbers, and invalid enum text. Import clamps all numeric values to their valid ranges, and missing keys keep their default values. Use the file with `--preset my.preset`.
 
 ### Screenshots
 
@@ -118,6 +124,7 @@ Press `S` or click `Screenshot (S)`. The application writes `hopalong.png` and s
 | R | Reset all settings to their default values |
 | F | Switch fullscreen mode |
 | G | Switch GPU particle rendering on or off |
+| T | Cycle the theme mode: System, Dark, Light |
 | S | Save a screenshot to `hopalong.png` |
 | Q | Quit |
 
@@ -125,11 +132,13 @@ With mouse lock off, the pointer steers the camera. Drag on the canvas to pan th
 
 The settings panel has these controls:
 
-- Speed, rotation speed, and field of view sliders, with numeric value readouts
-- Orbit Parameters (Advanced): a collapsed box with the formula selector and orbit parameters `a` through `e`
-- Pause Simulation, Hold Orbit, Previous Orbit, and Next Orbit controls
+- Speed and rotation speed sliders, with numeric value readouts
+- Pause Simulation, Hold Orbit, Previous Orbit, and Next Orbit controls, with an orbit status line (position and countdown)
+- Advanced Settings: a collapsed box with the formula selector and orbit parameters `a` through `e`, plus Brightness, Saturation, and Fog Density sliders
+- Field of view slider, with a numeric value readout
 - Points per subset, subset count, and level count sliders
 - Mouse Locked and Center Camera check boxes with control hints
+- Appearance: System, Dark, or Light theme selector
 - Show FPS Counter and GPU Particles check boxes
 - Reset Defaults, Screenshot, Copy Preset, Paste Preset, and Quit buttons
 - Keyboard Shortcuts, collapsed by default and shown as a compact two-column list
@@ -217,6 +226,7 @@ The GPU prototype sends a frame in under 1 µs when no set wraps. Orbit points l
 
 - On macOS, `ffi/theme_mac.m` reads `NSApp.effectiveAppearance` and reports dark or light mode.
 - The application starts with the system theme. It polls the probe each 30 frames and switches when the system appearance changes.
+- The application starts in System theme mode. Pin Dark or Light with the panel selector, the `T` key, `--theme`, or a preset.
 - The particle field stays on a black canvas in both themes. The panel, controls, and overlay use `Palette.dark()` or `Palette.light()`.
 - The Linux and Windows files are stubs that report dark mode. They do not read a desktop theme.
 
@@ -235,15 +245,15 @@ The GPU prototype sends a frame in under 1 µs when no set wraps. Orbit points l
 blood test
 ```
 
-The test suite has 91 tests:
+The test suite has 96 tests:
 
-- 30 simulation tests, ported from the Rust unit tests plus snapshot, history, and formula tests
+- 31 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, and look tests
 - 1 camera-uniform test
 - 8 rasterizer tests, including tone mapping and bucket equality
 - 6 sprite tests
 - 6 GPU glue tests
-- 5 theme tests
-- 35 application tests, including CLI, pacing, presets, screenshots, determinism, and headless Metal frame checks for both themes, the GPU post pass, and half-resolution accumulation
+- 6 theme tests, including theme modes
+- 38 application tests, including CLI, pacing, presets, screenshots, determinism, look controls, theme modes, orbit status, and headless Metal frame checks for both themes, the GPU post pass, and half-resolution accumulation
 
 ## License
 
