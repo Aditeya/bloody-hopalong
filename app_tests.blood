@@ -807,3 +807,36 @@ test "preset apply sets settings, orbit, theme, and gpu mode" {
         assert s.preset_copy_requested && s.preset_paste_requested && s.capture_requested
     }
 }
+
+test "ToggleCenter centers the camera without changing mouse lock" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.with_seed(33)
+        let cmds = ui.Cmds.new<Msg>()
+        s.sim.camera_x = 30.0
+        s.sim.camera_y = -20.0
+        s.sim.mouse_x = 40.0
+        s.sim.mouse_y = -10.0
+        s.sim.settings.mouse_locked = true
+        update(mut s, .ToggleCenter, mut cmds)
+        assert s.sim.camera_x == 0.0 && s.sim.camera_y == 0.0
+        assert s.sim.mouse_x == 0.0 && s.sim.mouse_y == 0.0
+        assert s.sim.settings.mouse_locked
+        s.sim.camera_x = 12.0
+        s.sim.settings.mouse_locked = false
+        update(mut s, .ToggleCenter, mut cmds)
+        assert s.sim.camera_x == 0.0 && !s.sim.settings.mouse_locked
+    }
+}
+
+test "SetRotation maps the slider value into the clamped rotation speed" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.with_seed(34)
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .SetRotation { value: 30.0 }, mut cmds)
+        assert std.f32.abs(s.sim.settings.rotation_speed - (-0.9)) < 0.0001
+        update(mut s, .SetRotation { value: 500.0 }, mut cmds)
+        assert s.sim.settings.rotation_speed == ROTATION_MIN
+        update(mut s, .SetRotation { value: -500.0 }, mut cmds)
+        assert s.sim.settings.rotation_speed == ROTATION_MAX
+    }
+}

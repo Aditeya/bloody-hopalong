@@ -842,8 +842,8 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
 // ── Event loop ─────────────────────────────────────────────────────────────────
 
 pub fn run(opts: CliOptions) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemeProbe, std.tasks.Tasks, GpuParticles, std.sys.Stdio, std.sys.Fs } {
-    let dark = system_is_dark()
-    let first_theme = if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    let first_theme = system_theme()
+    let dark = first_theme is ui.tokens.Theme.Dark
     let sh = ui.Window.open(1280.0, 720.0, "Hopalong Orbits Visualizer", first_theme, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2u8 }
     defer sh.close()

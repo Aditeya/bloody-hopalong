@@ -35,3 +35,11 @@ test "light FPS pill background is white, not yellow" {
     assert ui.linear_to_srgb_u8(p.fps_bg.g) == 255u8
     assert ui.linear_to_srgb_u8(p.fps_bg.b) == 255u8
 }
+
+test "system_theme probe returns a valid theme" {
+    provide { ThemeProbe } {
+        let t = system_theme()
+        assert t is ui.tokens.Theme.Dark || t is ui.tokens.Theme.Light
+        assert (t is ui.tokens.Theme.Dark) == system_is_dark()
+    }
+}
