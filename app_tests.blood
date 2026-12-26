@@ -939,3 +939,19 @@ test "cpu and gpu match brightness and fog with fixed seed and camera" {
         assert gpu_r > gpu_g && gpu_g > gpu_b
     }
 }
+
+test "orbit parameter box is collapsed by default and toggles open" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.with_seed(44)
+        let cmds = ui.Cmds.new<Msg>()
+        assert !s.show_orbit
+        update(mut s, .ToggleOrbit, mut cmds)
+        assert s.show_orbit
+        update(mut s, .ToggleOrbit, mut cmds)
+        assert !s.show_orbit
+        // Preset apply does not open the advanced box.
+        let p = Preset.default()
+        apply_preset(mut s, p)
+        assert !s.show_orbit
+    }
+}

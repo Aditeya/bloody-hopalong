@@ -29,6 +29,7 @@ pub enum Msg {
     NextOrbit
     PrevOrbit
     ToggleShortcuts
+    ToggleOrbit
     DragStart { x: f32, y: f32 }
     DragEnd
     Zoom { dy: f32 }
@@ -230,6 +231,8 @@ pub struct AppState {
     pub pending_frames: u64
     /// True when the Keyboard Shortcuts list is expanded.
     pub show_shortcuts: bool
+    /// True when the advanced Orbit Parameters box is expanded.
+    pub show_orbit: bool
     /// Canvas drag state for direct camera control.
     pub dragging: bool
     pub drag_x: f32
@@ -270,6 +273,7 @@ pub fn AppState.with_seed(seed: u64) -> AppState {
         pending_levels: 0
         pending_frames: 0
         show_shortcuts: false
+        show_orbit: false
         dragging: false
         drag_x: 0.0
         drag_y: 0.0
@@ -399,6 +403,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.NextOrbit => s.sim.next_orbit()
         Msg.PrevOrbit => s.sim.prev_orbit()
         Msg.ToggleShortcuts => s.show_shortcuts = !s.show_shortcuts
+        Msg.ToggleOrbit => s.show_orbit = !s.show_orbit
         Msg.ToggleFullscreen => cmds.fullscreen()
         Msg.ToggleFps => {
             s.show_fps = !s.show_fps
@@ -588,6 +593,38 @@ priv fn slider_row<Msg: std.Clone>(
     ui.kit.slider(mut v, slider_key, "${label}: ${value_text}", value, spec, theme, on_change)
 }
 
+priv fn draw_orbit_body(
+    mut v: ui.View<Msg>,
+    op: OrbitParams,
+    formula: OrbitFormula,
+    theme: ui.tokens.Theme,
+    slider_w: f32,
+    label_style: ui.StyleId,
+    value_style: ui.StyleId,
+) {
+    v.row("formula_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
+        v.text("formula_lbl", "Formula", label_style)
+        v.text("formula_val", formula.label(), value_style)
+    })
+    ui.kit.segments(mut v, "formula", ["Sqrt", "Root4", "Log"], formula.index(), slider_w, theme,
+        |index| Msg.SetFormula { index })
+    slider_row(mut v, "orbit_a_lbl", "orbit_a", "a", op.a, format_fixed(op.a, 2),
+        ui.kit.SliderSpec { min: A_RANGE_LO, max: A_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
+        |value| Msg.SetOrbitParam { which: 0, value })
+    slider_row(mut v, "orbit_b_lbl", "orbit_b", "b", op.b, format_fixed(op.b, 2),
+        ui.kit.SliderSpec { min: B_RANGE_LO, max: B_RANGE_HI, step: 0.01, width: slider_w }, theme, label_style, value_style,
+        |value| Msg.SetOrbitParam { which: 1, value })
+    slider_row(mut v, "orbit_c_lbl", "orbit_c", "c", op.c, format_fixed(op.c, 2),
+        ui.kit.SliderSpec { min: C_RANGE_LO, max: C_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
+        |value| Msg.SetOrbitParam { which: 2, value })
+    slider_row(mut v, "orbit_d_lbl", "orbit_d", "d", op.d, format_fixed(op.d, 2),
+        ui.kit.SliderSpec { min: D_RANGE_LO, max: D_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
+        |value| Msg.SetOrbitParam { which: 3, value })
+    slider_row(mut v, "orbit_e_lbl", "orbit_e", "e", op.e, format_fixed(op.e, 2),
+        ui.kit.SliderSpec { min: E_RANGE_LO, max: E_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
+        |value| Msg.SetOrbitParam { which: 4, value })
+}
+
 // ── Draw ───────────────────────────────────────────────────────────────────────
 
 pub fn draw(s: AppState, mut v: ui.View<Msg>) {
@@ -724,30 +761,12 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
                             v.button_box("next_orbit", "Next Orbit (N)", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.NextOrbit)
                         })
 
-                        // ── Orbit ──
-                        v.text("sec_orbit", "Orbit", section_style)
-                        v.row("formula_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
-                            v.text("formula_lbl", "Formula", label_style)
-                            v.text("formula_val", s.sim.formula.label(), value_style)
+                        // ── Orbit (advanced, collapsed by default) ──
+                        let orbit_params_shown = s.sim.orbit_params
+                        let orbit_formula_shown = s.sim.formula
+                        ui.kit.accordion(mut v, "orbit_box", "Orbit Parameters (Advanced)", s.show_orbit, theme, Msg.ToggleOrbit, |mut v| {
+                            draw_orbit_body(mut v, orbit_params_shown, orbit_formula_shown, theme, slider_w, label_style, value_style)
                         })
-                        ui.kit.segments(mut v, "formula", ["Sqrt", "Root4", "Log"], s.sim.formula.index(), slider_w, theme,
-                            |index| Msg.SetFormula { index })
-                        let op = s.sim.orbit_params
-                        slider_row(mut v, "orbit_a_lbl", "orbit_a", "a", op.a, format_fixed(op.a, 2),
-                            ui.kit.SliderSpec { min: A_RANGE_LO, max: A_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
-                            |value| Msg.SetOrbitParam { which: 0, value })
-                        slider_row(mut v, "orbit_b_lbl", "orbit_b", "b", op.b, format_fixed(op.b, 2),
-                            ui.kit.SliderSpec { min: B_RANGE_LO, max: B_RANGE_HI, step: 0.01, width: slider_w }, theme, label_style, value_style,
-                            |value| Msg.SetOrbitParam { which: 1, value })
-                        slider_row(mut v, "orbit_c_lbl", "orbit_c", "c", op.c, format_fixed(op.c, 2),
-                            ui.kit.SliderSpec { min: C_RANGE_LO, max: C_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
-                            |value| Msg.SetOrbitParam { which: 2, value })
-                        slider_row(mut v, "orbit_d_lbl", "orbit_d", "d", op.d, format_fixed(op.d, 2),
-                            ui.kit.SliderSpec { min: D_RANGE_LO, max: D_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
-                            |value| Msg.SetOrbitParam { which: 3, value })
-                        slider_row(mut v, "orbit_e_lbl", "orbit_e", "e", op.e, format_fixed(op.e, 2),
-                            ui.kit.SliderSpec { min: E_RANGE_LO, max: E_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
-                            |value| Msg.SetOrbitParam { which: 4, value })
 
                         // ── Camera ──
                         v.text("sec_cam", "Camera", section_style)
