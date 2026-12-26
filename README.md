@@ -251,7 +251,7 @@ The GPU prototype sends a frame in 0–1 µs when no set wraps. Orbit points liv
 blood test
 ```
 
-The test suite has 107 tests:
+The test suite has 108 tests:
 
 - 34 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, hue, determinism, timing, and reset tests
 - 1 camera-uniform test
@@ -259,7 +259,7 @@ The test suite has 107 tests:
 - 6 sprite tests
 - 6 GPU glue tests
 - 6 theme tests, including theme modes
-- 46 application tests, including CLI help/version, version-manifest check, pacing, presets, file save/load, screenshots, determinism, look controls, theme modes, orbit status, renderer status, reset, and headless Metal frame checks for both themes, the GPU post pass, and adaptive-resolution accumulation
+- 47 application tests, including CLI help/version, version-manifest check, full-frame CPU/GPU parity, pacing, presets, file save/load, screenshots, determinism, look controls, theme modes, orbit status, renderer status, reset, and headless Metal frame checks for both themes, the GPU post pass, and adaptive-resolution accumulation
 
 ## License
 
