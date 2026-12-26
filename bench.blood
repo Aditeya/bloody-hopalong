@@ -63,7 +63,7 @@ priv fn timed_frames(mut st: bloody_hopalong.AppState, mut sh: ui.Window, mut sc
     out
 }
 
-pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost, std.tasks.Tasks, bloody_hopalong.GpuParticles } {
+pub fn run(seed: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost, std.tasks.Tasks, bloody_hopalong.GpuParticles } {
     let tasks = std.tasks.Tasks.width()
     let gsh = ui.Window.open(W, H, "hopalong-bench", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
     if !gsh.is_open() { return 2u8 }
@@ -71,10 +71,10 @@ pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost, std.task
     let text = ui.OutlineText { advance: 8.0 }
 
     std.sys.Stdio.eprintln("bloody-hopalong frame pipeline benchmark (2560 x 1440 RGBA8, default 196,000 particles)")
-    std.sys.Stdio.eprintln("workers: ${tasks}   main samples: ${SAMPLES} warmed frames   times in microseconds")
+    std.sys.Stdio.eprintln("seed: ${seed}   workers: ${tasks}   main samples: ${SAMPLES} warmed frames   times in microseconds")
 
     // 1. Renderer only: project + splat 196,000 particles at device resolution.
-    let st = make_state(42, bloody_hopalong.DEFAULT_POINTS_SUBSET, bloody_hopalong.DEFAULT_SUBSETS, bloody_hopalong.DEFAULT_LEVELS, false)
+    let st = make_state(seed, bloody_hopalong.DEFAULT_POINTS_SUBSET, bloody_hopalong.DEFAULT_SUBSETS, bloody_hopalong.DEFAULT_LEVELS, false)
     let r = bloody_hopalong.Rasterizer.new()
     let u0 = bloody_hopalong.build_uniforms(st.sim, W / H)
     r.render(st.sim, u0, PIX_W, PIX_H)
@@ -89,7 +89,7 @@ pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost, std.task
 
     // 2. Clear only: the same renderer with zero particle sets (accumulate clear + tone map).
     let clear_r = bloody_hopalong.Rasterizer.new()
-    let empty_sim = bloody_hopalong.HopalongSim.with_seed(42)
+    let empty_sim = bloody_hopalong.HopalongSim.with_seed(seed)
     empty_sim.particle_sets.clear()
     let uc = bloody_hopalong.build_uniforms(empty_sim, W / H)
     clear_r.render(empty_sim, uc, PIX_W, PIX_H)
@@ -121,7 +121,7 @@ pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost, std.task
 
     // 4. Full CPU frames: upload + scene step + present, as the app loop runs them.
     let scene = ui.Scene.open<bloody_hopalong.Msg>(64, W, H)
-    let cpu_st = make_state(42, bloody_hopalong.DEFAULT_POINTS_SUBSET, bloody_hopalong.DEFAULT_SUBSETS, bloody_hopalong.DEFAULT_LEVELS, false)
+    let cpu_st = make_state(seed, bloody_hopalong.DEFAULT_POINTS_SUBSET, bloody_hopalong.DEFAULT_SUBSETS, bloody_hopalong.DEFAULT_LEVELS, false)
     let frame_samples = timed_frames(mut cpu_st, mut gsh, mut scene, text, SAMPLES)
     let cpu_sorted = frame_samples.clone()
     let cpu_p50: u64 = 0
@@ -133,7 +133,7 @@ pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost, std.task
     print_stats("cpu full frame (196k: upload + present)", mut frame_samples)
 
     // 5. Architecture floor: full frame with zero particles.
-    let floor_st = make_state(42, bloody_hopalong.DEFAULT_POINTS_SUBSET, bloody_hopalong.DEFAULT_SUBSETS, bloody_hopalong.DEFAULT_LEVELS, false)
+    let floor_st = make_state(seed, bloody_hopalong.DEFAULT_POINTS_SUBSET, bloody_hopalong.DEFAULT_SUBSETS, bloody_hopalong.DEFAULT_LEVELS, false)
     floor_st.sim.particle_sets.clear()
     let floor_scene = ui.Scene.open<bloody_hopalong.Msg>(64, W, H)
     let floor_samples = timed_frames(mut floor_st, mut gsh, mut floor_scene, text, SAMPLES)
@@ -163,14 +163,14 @@ pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost, std.task
         std.sys.Stdio.eprintln("gpu: skipped (no Metal GPU backend on this target; stub timings are not meaningful)")
     } else {
         let _ = bloody_hopalong.GpuParticles.prewarm()
-        let probe = make_state(42, bloody_hopalong.DEFAULT_POINTS_SUBSET, bloody_hopalong.DEFAULT_SUBSETS, bloody_hopalong.DEFAULT_LEVELS, true)
+        let probe = make_state(seed, bloody_hopalong.DEFAULT_POINTS_SUBSET, bloody_hopalong.DEFAULT_SUBSETS, bloody_hopalong.DEFAULT_LEVELS, true)
         let _ = bloody_hopalong.gpu_upload_sprite(probe.raster.sprite)
         let _ = bloody_hopalong.GpuParticles.attach(gsh.host_handle(), 1i32)
         defer { let _ = bloody_hopalong.GpuParticles.attach(gsh.host_handle(), 0i32) }
 
         // GPU send only (pack metadata + uniforms).
         let gpu_scene = ui.Scene.open<bloody_hopalong.Msg>(64, W, H)
-        let gpu_st = make_state(42, bloody_hopalong.DEFAULT_POINTS_SUBSET, bloody_hopalong.DEFAULT_SUBSETS, bloody_hopalong.DEFAULT_LEVELS, true)
+        let gpu_st = make_state(seed, bloody_hopalong.DEFAULT_POINTS_SUBSET, bloody_hopalong.DEFAULT_SUBSETS, bloody_hopalong.DEFAULT_LEVELS, true)
         for _ in 0..WARMUP { frame_once(mut gpu_st, mut gsh, mut gpu_scene, text) }
         let send_samples = Vec.with_capacity<u64>(SAMPLES)
         for _ in 0..SAMPLES {
@@ -182,7 +182,7 @@ pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost, std.task
 
         // GPU full frame at default 196k particles.
         let gpu_default_scene = ui.Scene.open<bloody_hopalong.Msg>(64, W, H)
-        let gpu_default_st = make_state(42, bloody_hopalong.DEFAULT_POINTS_SUBSET, bloody_hopalong.DEFAULT_SUBSETS, bloody_hopalong.DEFAULT_LEVELS, true)
+        let gpu_default_st = make_state(seed, bloody_hopalong.DEFAULT_POINTS_SUBSET, bloody_hopalong.DEFAULT_SUBSETS, bloody_hopalong.DEFAULT_LEVELS, true)
         let gpu_default_samples = timed_frames(mut gpu_default_st, mut gsh, mut gpu_default_scene, text, SAMPLES)
         let gpu_sorted = gpu_default_samples.clone()
         gpu_sorted.sort()
@@ -199,7 +199,7 @@ pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost, std.task
             (50000u64, 10u64, 10u64, "5.0M (10x10x50k)")
         ] {
             let sc = ui.Scene.open<bloody_hopalong.Msg>(64, W, H)
-            let gs = make_state(42, pts, subs, lvls, true)
+            let gs = make_state(seed, pts, subs, lvls, true)
             let smp = timed_frames(mut gs, mut gsh, mut sc, text, SWEEP_SAMPLES)
             let gpu_pass_us = bloody_hopalong.GpuParticles.last_gpu_ns() / 1000
             smp.sort()

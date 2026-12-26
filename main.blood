@@ -12,7 +12,8 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.F
     }
     if opts.bench {
         provide { ui.WindowHost, ThemeProbe, std.tasks.PoolTasks, GpuParticles } {
-            return bench.run()
+            let seed: u64 = if opts.seed is .Some(s) { s } else { 42u64 }
+            return bench.run(seed)
         }
     }
     provide { ui.WindowHost, ThemeProbe, std.tasks.PoolTasks, GpuParticles } {
