@@ -26,37 +26,12 @@ priv fn min_of(xs: [u64]) -> u64 {
 }
 
 priv fn make_state(seed: u64, empty: bool) -> bloody_hopalong.AppState {
-    let sim = bloody_hopalong.HopalongSim.with_seed(seed)
-    if empty { sim.particle_sets.clear() }
-    bloody_hopalong.AppState {
-        sim
-        show_settings: false
-        show_fps: false
-        vp_w: W
-        vp_h: H
-        raster: bloody_hopalong.Rasterizer.new()
-        image: ui.ImageId.none()
-        fps_window: bloody_hopalong.FpsWindow {}
-        theme: ui.tokens.Theme.Dark
-        fps_shown: 0
-        gpu: false
-        gpu_points: []
-        gpu_meta: []
-        gpu_baked: []
-        gpu_cfg_ok: false
-        gpu_cfg_sets: 0
-        gpu_cfg_pps: 0
-        gpu_ready: false
-        gpu_dirty: false
-        pending_points: 0
-        pending_subsets: 0
-        pending_levels: 0
-        pending_frames: 0
-        show_shortcuts: false
-        dragging: false
-        drag_x: 0.0
-        drag_y: 0.0
-    }
+    let st = bloody_hopalong.AppState.with_seed(seed)
+    st.vp_w = W
+    st.vp_h = H
+    // Keep a host-sized raster at 2560 x 1440 later? render uses device size of the UI window.
+    if empty { st.sim.particle_sets.clear() }
+    st
 }
 
 pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost, std.tasks.Tasks, bloody_hopalong.GpuParticles } {

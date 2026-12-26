@@ -1,0 +1,151 @@
+/// Versioned shareable preset: settings, orbit parameters, formula, theme, and GPU mode.
+namespace bloody_hopalong
+
+pub const PRESET_HEADER: str = "hopalong-preset v1"
+
+pub struct Preset {
+    pub settings: SimSettings
+    pub orbit_params: OrbitParams
+    pub formula: OrbitFormula
+    pub theme: ui.tokens.Theme
+    pub gpu: bool
+}
+
+pub fn Preset.default() -> Preset {
+    Preset {
+        settings: SimSettings {}
+        orbit_params: OrbitParams {}
+        formula: .Sqrt
+        theme: .Dark
+        gpu: false
+    }
+}
+
+pub fn Preset.from_app(s: AppState) -> Preset {
+    Preset {
+        settings: s.sim.settings
+        orbit_params: s.sim.orbit_params
+        formula: s.sim.formula
+        theme: s.theme
+        gpu: s.gpu
+    }
+}
+
+/// Serializes a preset as key=value text with a version header.
+pub fn Preset.to_text(p: Preset) -> str {
+    let out = "${PRESET_HEADER}\n"
+    out.push("speed=${p.settings.speed}\n")
+    out.push("rotation=${p.settings.rotation_speed}\n")
+    out.push("fov=${p.settings.camera_fov}\n")
+    out.push("points=${p.settings.points_per_subset}\n")
+    out.push("subsets=${p.settings.subset_count}\n")
+    out.push("levels=${p.settings.level_count}\n")
+    out.push("mouse_locked=${if p.settings.mouse_locked { "1" } else { "0" }}\n")
+    out.push("a=${p.orbit_params.a}\n")
+    out.push("b=${p.orbit_params.b}\n")
+    out.push("c=${p.orbit_params.c}\n")
+    out.push("d=${p.orbit_params.d}\n")
+    out.push("e=${p.orbit_params.e}\n")
+    out.push("formula=${p.formula.label()}\n")
+    out.push("theme=${if p.theme is .Dark { "dark" } else { "light" }}\n")
+    out.push("gpu=${if p.gpu { "1" } else { "0" }}\n")
+    out
+}
+
+priv fn preset_f32(s: str) -> Option<f32> {
+    let v = std.num.parse_f32(s) catch { _ => { return .None } }
+    if !std.f32.is_finite(v) { return .None }
+    .Some(v)
+}
+
+priv fn preset_u64(s: str) -> Option<u64> {
+    let v = std.num.parse_u64(s) catch { _ => { return .None } }
+    .Some(v)
+}
+
+priv fn preset_bool(s: str) -> Option<bool> {
+    if s == "1" || s == "true" { return .Some(true) }
+    if s == "0" || s == "false" { return .Some(false) }
+    .None
+}
+
+/// Parses preset text. Rejects a bad header, syntax, or non-finite/enum values; clamps ranges.
+pub fn Preset.from_text(text: str) -> Option<Preset> {
+    let p = Preset.default()
+    let lines = std.text.lines(text)
+    let saw_header = false
+    for i in 0..lines.len() {
+        let line = std.text.trim(lines[i])
+        if line.len() == 0 { continue }
+        if !saw_header {
+            if line != PRESET_HEADER { return .None }
+            saw_header = true
+            continue
+        }
+        let eq = std.text.find(line, "=") catch { _ => { return .None } }
+        let key = std.text.trim(line[0..eq])
+        let val = std.text.trim(line[eq + 1..])
+        if key == "speed" {
+            let v = preset_f32(val) ?? return .None
+            p.settings.speed = std.f32.clamp(v, SPEED_MIN, SPEED_MAX)
+        } else if key == "rotation" {
+            let v = preset_f32(val) ?? return .None
+            p.settings.rotation_speed = std.f32.clamp(v, ROTATION_MIN, ROTATION_MAX)
+        } else if key == "fov" {
+            let v = preset_f32(val) ?? return .None
+            p.settings.camera_fov = std.f32.clamp(v, FOV_MIN, FOV_MAX)
+        } else if key == "points" {
+            let v = preset_u64(val) ?? return .None
+            p.settings.points_per_subset = std.num.min<u64>(std.num.max<u64>(v, POINTS_MIN), POINTS_MAX)
+        } else if key == "subsets" {
+            let v = preset_u64(val) ?? return .None
+            p.settings.subset_count = std.num.min<u64>(std.num.max<u64>(v, SUBSETS_MIN), SUBSETS_MAX)
+        } else if key == "levels" {
+            let v = preset_u64(val) ?? return .None
+            p.settings.level_count = std.num.min<u64>(std.num.max<u64>(v, LEVELS_MIN), LEVELS_MAX)
+        } else if key == "mouse_locked" {
+            p.settings.mouse_locked = preset_bool(val) ?? return .None
+        } else if key == "a" || key == "b" || key == "c" || key == "d" || key == "e" {
+            let v = preset_f32(val) ?? return .None
+            let cur = p.orbit_params
+            p.orbit_params = OrbitParams {
+                a: if key == "a" { v } else { cur.a }
+                b: if key == "b" { v } else { cur.b }
+                c: if key == "c" { v } else { cur.c }
+                d: if key == "d" { v } else { cur.d }
+                e: if key == "e" { v } else { cur.e }
+            }
+        } else if key == "formula" {
+            match OrbitFormula.from_label(val) {
+                .Some(f) => p.formula = f
+                .None => return .None
+            }
+        } else if key == "theme" {
+            if val == "dark" { p.theme = .Dark } else if val == "light" { p.theme = .Light } else { return .None }
+        } else if key == "gpu" {
+            p.gpu = preset_bool(val) ?? return .None
+        }
+    }
+    if !saw_header { return .None }
+    p.orbit_params = p.orbit_params.sanitized()
+    .Some(move p)
+}
+
+/// Applies a preset to the app state: settings, orbit parameters/formula, theme, and GPU mode.
+pub fn apply_preset(mut s: AppState, p: Preset) {
+    s.pending_points = 0
+    s.pending_subsets = 0
+    s.pending_levels = 0
+    s.pending_frames = 0
+    let mouse_locked = p.settings.mouse_locked
+    s.sim.settings = p.settings
+    s.sim.apply_orbit_params(p.orbit_params, p.formula)
+    s.sim.settings.mouse_locked = mouse_locked
+    s.theme = p.theme
+    if s.gpu != p.gpu {
+        s.gpu = p.gpu
+        s.gpu_ready = false
+        s.gpu_dirty = true
+    }
+    s.status = "Preset applied"
+}

@@ -541,7 +541,7 @@ test "slider readouts use stable units and formats" {
 
 test "shortcut list fits the 720p panel in two columns" {
     let list = shortcut_list()
-    assert list.len() == 13
+    assert list.len() == 14
     for i in 0..list.len() {
         assert list[i].len() > 3
         for j in (i + 1)..list.len() { assert list[i] != list[j] }
@@ -557,6 +557,8 @@ test "shortcut list fits the 720p panel in two columns" {
     assert list[5] == "N  Next orbit"
     assert list[6] == "P  Prev orbit"
     assert list[11] == "G  GPU particles"
+    assert list[12] == "S  Screenshot"
+    assert list[13] == "Q  Quit"
 }
 
 test "pause, hold, next, and previous orbit messages" {
@@ -654,5 +656,154 @@ test "orbit parameter and formula messages guard and rebake" {
         update(mut s, .SetFormula { index: 1 }, mut cmds)
         assert s.sim.formula is .FourthRoot
         for ps in s.sim.particle_sets { assert ps.baked_version == s.sim.orbit_version }
+    }
+}
+
+test "cli options parse seed, fixed step, and preset flags" {
+    let args: [str; 10] = ["--bench", "--gpu", "--seed", "1234", "--steps", "60", "--dt", "0.016", "--preset", "my.preset"]
+    let o = parse_args(args)
+    assert o.bench && o.force_gpu && !o.force_cpu
+    let .Some(seed_v) = o.seed else { assert false; return }
+    let .Some(steps_v) = o.steps else { assert false; return }
+    let .Some(dt_v) = o.dt else { assert false; return }
+    let .Some(path_v) = o.preset_path else { assert false; return }
+    assert seed_v == 1234 && steps_v == 60 && dt_v == 0.016 && path_v == "my.preset"
+    let d = parse_args(["--cpu", "--seed", "oops", "--dt", "nan", "--steps"])
+    assert d.force_cpu && !d.force_gpu
+    assert d.seed is .None && d.dt is .None && d.steps is .None
+    let clamped = parse_args(["--dt", "9.0"])
+    let .Some(cdt) = clamped.dt else { assert false; return }
+    assert cdt == MAX_DT
+}
+
+test "same seed and fixed step sequence produces identical pixels" {
+    provide { std.tasks.PoolTasks } {
+        let s1 = HopalongSim.with_seed(1234)
+        let s2 = HopalongSim.with_seed(1234)
+        for _ in 0..12 {
+            s1.update(1.0 / 60.0)
+            s2.update(1.0 / 60.0)
+        }
+        let r1 = Rasterizer.new()
+        let r2 = Rasterizer.new()
+        r1.render(s1, build_uniforms(s1, 16.0 / 9.0), 320, 180)
+        r2.render(s2, build_uniforms(s2, 16.0 / 9.0), 320, 180)
+        assert r1.pixels.len() == r2.pixels.len()
+        for i in 0..r1.pixels.len() { assert r1.pixels[i] == r2.pixels[i] }
+    }
+}
+
+test "clean png encoder round-trips raster pixels and rejects bad sizes" {
+    let px: Vec<u8> = [
+        255u8, 0u8, 0u8, 255u8, 0u8, 255u8, 0u8, 255u8,
+        0u8, 0u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+    ]
+    let encoded = encode_clean_png(px.view_of(), 2, 2)
+    assert encoded is .Some
+    let .Some(bytes) = encoded else { return }
+    let decoded = image.decode(bytes, image.Caps.default()) catch { _ => { assert false; return } }
+    assert decoded.w == 2u32 && decoded.h == 2u32
+    for i in 0..px.len() { assert decoded.pixels[i] == px[i] }
+    assert encode_clean_png(px.view_of(), 0, 2) is .None
+    assert encode_clean_png(px.view_of(), 2, 4) is .None
+    assert encode_clean_png(px.view_of(), 2, 2) is .Some
+}
+
+test "cpu capture writes a clean frame png to disk" {
+    provide { std.sys.Clock.Live, std.sys.MemFs } {
+        let s = AppState.with_seed(55)
+        s.raster.w = 2
+        s.raster.h = 2
+        s.raster.pixels = [10u8, 20u8, 30u8, 255u8, 40u8, 50u8, 60u8, 255u8, 70u8, 80u8, 90u8, 255u8, 1u8, 2u8, 3u8, 255u8]
+        assert capture_cpu(mut s)
+        assert s.status == "Saved hopalong.png"
+        let got = std.sys.Fs.read(SCREENSHOT_PATH) catch { _ => { assert false; return } }
+        let decoded = image.decode(got, image.Caps.default()) catch { _ => { assert false; return } }
+        assert decoded.w == 2u32 && decoded.h == 2u32
+        assert decoded.pixels[0] == 10u8 && decoded.pixels[12] == 1u8 && decoded.pixels[3] == 255u8
+    }
+}
+
+test "preset text round-trips and clamps invalid fields" {
+    let p = Preset.default()
+    p.settings.speed = 480.0
+    p.settings.rotation_speed = -0.75
+    p.settings.camera_fov = 75.0
+    p.settings.points_per_subset = 3500
+    p.settings.subset_count = 4
+    p.settings.level_count = 3
+    p.settings.mouse_locked = false
+    p.orbit_params = OrbitParams { a: -12.345678, b: 0.75, c: 11.5, d: 3.25, e: 6.125 }
+    p.formula = .FourthRoot
+    p.theme = ui.tokens.Theme.Light
+    p.gpu = true
+    let text = p.to_text()
+    assert std.text.starts_with(text, PRESET_HEADER)
+    let parsed = Preset.from_text(text)
+    let .Some(q) = parsed else { assert false; return }
+    assert q.settings.speed == p.settings.speed
+    assert q.settings.rotation_speed == p.settings.rotation_speed
+    assert q.settings.camera_fov == p.settings.camera_fov
+    assert q.settings.points_per_subset == p.settings.points_per_subset
+    assert q.settings.subset_count == p.settings.subset_count
+    assert q.settings.level_count == p.settings.level_count
+    assert !q.settings.mouse_locked
+    assert q.orbit_params.a == p.orbit_params.a && q.orbit_params.b == p.orbit_params.b
+    assert q.orbit_params.c == p.orbit_params.c && q.orbit_params.d == p.orbit_params.d
+    assert q.orbit_params.e == p.orbit_params.e
+    assert q.formula is .FourthRoot
+    assert q.theme is .Light
+    assert q.gpu
+
+    // Out-of-range values clamp; missing fields keep defaults.
+    let loose = "${PRESET_HEADER}\nspeed=99999\nfov=-5\npoints=999999\nsubsets=0\nlevels=99\nb=100\nc=-100\nformula=log\n"
+    let .Some(c) = Preset.from_text(loose) else { assert false; return }
+    assert c.settings.speed == SPEED_MAX
+    assert c.settings.camera_fov == FOV_MIN
+    assert c.settings.points_per_subset == POINTS_MAX
+    assert c.settings.subset_count == SUBSETS_MIN
+    assert c.settings.level_count == LEVELS_MAX
+    assert c.orbit_params.b == B_RANGE_HI && c.orbit_params.c == C_RANGE_LO
+    assert c.formula is .Log
+    assert c.settings.rotation_speed == DEFAULT_ROTATION_SPEED
+
+    // Invalid header, syntax, NaN, and enum text are rejected.
+    assert Preset.from_text("bad header\nspeed=1") is .None
+    assert Preset.from_text("hopalong-preset v2\nspeed=1") is .None
+    assert Preset.from_text("${PRESET_HEADER}\nspeed=nan") is .None
+    assert Preset.from_text("${PRESET_HEADER}\nformula=cubic") is .None
+    assert Preset.from_text("${PRESET_HEADER}\ntheme=blue") is .None
+    assert Preset.from_text("${PRESET_HEADER}\nnoequals") is .None
+    assert Preset.from_text("") is .None
+}
+
+test "preset apply sets settings, orbit, theme, and gpu mode" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.with_seed(77)
+        let p = Preset.default()
+        p.settings.speed = 600.0
+        p.settings.points_per_subset = 2000
+        p.settings.subset_count = 3
+        p.settings.level_count = 2
+        p.orbit_params = OrbitParams { a: 5.0, b: 1.0, c: 8.0, d: 2.0, e: 3.0 }
+        p.formula = .Log
+        p.theme = ui.tokens.Theme.Light
+        p.gpu = true
+        let v0 = s.sim.orbit_version
+        apply_preset(mut s, p)
+        assert s.sim.settings.speed == 600.0
+        assert s.sim.settings.points_per_subset == 2000
+        assert s.sim.particle_sets.len() == 6
+        assert s.sim.orbit_params.a == 5.0 && s.sim.formula is .Log
+        assert s.sim.orbit_version == v0 + 1
+        assert s.theme is .Light
+        assert s.gpu && s.gpu_dirty && !s.gpu_ready
+        assert s.status == "Preset applied"
+        // Panel actions request preset copy/paste.
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .CopyPreset, mut cmds)
+        update(mut s, .PastePreset, mut cmds)
+        update(mut s, .Capture, mut cmds)
+        assert s.preset_copy_requested && s.preset_paste_requested && s.capture_requested
     }
 }
