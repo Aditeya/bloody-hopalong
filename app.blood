@@ -68,6 +68,10 @@ pub struct AppState {
     pub gpu_cfg_ok: bool
     pub gpu_cfg_sets: u64
     pub gpu_cfg_pps: u64
+    /// True once the GPU path has configured its buffers and draws the frame.
+    pub gpu_ready: bool
+    /// Set when the GPU/CPU display choice changes and the scene needs a rebuild.
+    pub gpu_dirty: bool
 }
 
 pub fn AppState.new() -> AppState needs { std.sys.Clock } {
@@ -89,6 +93,8 @@ pub fn AppState.new() -> AppState needs { std.sys.Clock } {
         gpu_cfg_ok: false
         gpu_cfg_sets: 0
         gpu_cfg_pps: 0
+        gpu_ready: false
+        gpu_dirty: false
     }
 }
 
@@ -102,8 +108,12 @@ pub fn step_frame(mut s: AppState, dt: f32, vp_w: f32, vp_h: f32, mut sh: ui.Win
     s.sim.update(dt)
     if s.gpu {
         // GPU particles: the Metal post pass draws them; the CPU rasterizer stays idle.
-        gpu_send_frame(mut s)
-        return
+        let rc = gpu_send_frame(mut s)
+        if apply_gpu_status(mut s, rc) { return }
+        // GPU is waiting for its device or failed: render the CPU frame instead.
+    } else if s.gpu_ready {
+        s.gpu_ready = false
+        s.gpu_dirty = true
     }
     let uniforms = build_uniforms(s.sim, s.vp_w / s.vp_h)
     // Render at the device pixel size so the 1:1 image stays sharp on Retina displays.
@@ -116,6 +126,29 @@ pub fn step_frame(mut s: AppState, dt: f32, vp_w: f32, vp_h: f32, mut sh: ui.Win
     }
     s.raster.render(s.sim, uniforms, bw, bh)
     s.image = sh.replace_image(s.image, s.raster.pixels.view_of(), s.raster.w, s.raster.h)
+}
+
+/// Applies a `gpu_send_frame` status: 1 = GPU drew this frame, 2 = device not ready yet
+/// (draw the CPU frame now), anything else = disable GPU mode and fall back to the CPU path.
+pub fn apply_gpu_status(mut s: AppState, rc: i32) -> bool {
+    if rc == 1 {
+        if !s.gpu_ready {
+            s.gpu_ready = true
+            s.gpu_dirty = true
+        }
+        return true
+    }
+    if rc == 2 {
+        if s.gpu_ready {
+            s.gpu_ready = false
+            s.gpu_dirty = true
+        }
+        return false
+    }
+    s.gpu = false
+    s.gpu_ready = false
+    s.gpu_dirty = true
+    false
 }
 
 // ── Update ─────────────────────────────────────────────────────────────────────
@@ -234,6 +267,7 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
     let total = s.sim.total_particles()
     let image = s.image
     let gpu = s.gpu
+    let gpu_ready = s.gpu_ready
 
     v.stack("root", ui.Box { w: .Fill, h: .Fill }, |mut v| {
         // Keyboard shortcuts.
@@ -251,7 +285,7 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
 
         // Black canvas, then the rasterized particle field (CPU image or GPU post pass).
         v.rect("bg", ui.Box { style: bg_style, w: .Fill, h: .Fill })
-        if !gpu && !image.is_none() {
+        if (!gpu || !gpu_ready) && !image.is_none() {
             v.image("stage", ui.Size { w: s.vp_w, h: s.vp_h }, image)
         }
         v.on_input(|move e| -> ui.Reply<Msg> {
@@ -449,17 +483,28 @@ pub fn run(start_gpu: bool) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemePro
             if state.gpu != gpu_attached {
                 if state.gpu {
                     if !gpu_sprite_sent {
-                        let _ = gpu_upload_sprite(state.raster.sprite)
-                        gpu_sprite_sent = true
+                        if gpu_upload_sprite(state.raster.sprite) != 0 {
+                            gpu_sprite_sent = true
+                        }
                     }
-                    let _ = GpuParticles.attach(sh.host_handle(), 1i32)
+                    if GpuParticles.attach(sh.host_handle(), 1i32) != 0 {
+                        gpu_attached = true
+                    } else {
+                        state.gpu = false
+                        state.gpu_ready = false
+                    }
                 } else {
                     let _ = GpuParticles.attach(sh.host_handle(), 0i32)
+                    gpu_attached = false
+                    state.gpu_ready = false
                 }
-                gpu_attached = state.gpu
-                scene.invalidate()
+                state.gpu_dirty = true
             }
             step_frame(mut state, dt, vp.w, vp.h, mut sh)
+            if state.gpu_dirty {
+                state.gpu_dirty = false
+                scene.invalidate()
+            }
             if state.show_fps {
                 let shown = std.f32.round(state.fps_window.fps()).to_u64()
                 if shown != state.fps_shown {

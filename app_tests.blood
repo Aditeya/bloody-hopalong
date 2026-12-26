@@ -192,3 +192,43 @@ test "gpu particles render through the metal post pass" {
         assert lit > 2000
     }
 }
+
+test "gpu mode keeps a cpu frame until the gpu is ready" {
+    provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if ui.host_capabilities().is_empty() { return }
+        let gsh = ui.Window.open(320.0, 180.0, "hopalong-gpu-wait", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        defer gsh.close()
+        assert gsh.is_open()
+        let st = AppState.new()
+        st.gpu = true
+        assert !st.gpu_ready
+        step_frame(mut st, 0.016, 320.0, 180.0, mut gsh)
+        assert !st.gpu_ready
+        assert !st.image.is_none()
+        assert st.raster.w == 320 && st.raster.h == 180
+    }
+}
+
+test "apply_gpu_status handles not-ready, ready, and failure" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.new()
+        s.gpu = true
+        assert !apply_gpu_status(mut s, 2)
+        assert s.gpu && !s.gpu_ready && !s.gpu_dirty
+        s.gpu_dirty = false
+        assert apply_gpu_status(mut s, 1)
+        assert s.gpu_ready && s.gpu_dirty
+        s.gpu_dirty = false
+        assert apply_gpu_status(mut s, 1)
+        assert !s.gpu_dirty
+        assert !apply_gpu_status(mut s, 0)
+        assert !s.gpu && !s.gpu_ready && s.gpu_dirty
+    }
+}
+
+test "gpu configure rejects invalid layouts before the device is ready" {
+    provide { GpuParticles } {
+        assert GpuParticles.configure(0, 100) == 0
+        assert GpuParticles.configure(49, 0) == 0
+    }
+}

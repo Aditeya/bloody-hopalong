@@ -101,7 +101,6 @@ static const char *kShader =
 typedef struct {
     pthread_mutex_t mu;
     id<MTLDevice> device;
-    int armed;
     int enabled;
     id<MTLTexture> sprite_tex;
     id<MTLSamplerState> sampler;
@@ -194,9 +193,6 @@ static void hopalong_post_pass(void *ctx, void *mtl_device, void *mtl_cmd_buf,
 
 int32_t hopalong_gpu_attach(uint64_t host, int32_t on) {
     if (host == 0u) return 0;
-    pthread_mutex_lock(&g.mu);
-    g.armed = on != 0;
-    pthread_mutex_unlock(&g.mu);
     blood_mac_set_post_pass(host, on != 0 ? hopalong_post_pass : NULL, NULL);
     return 1;
 }
@@ -205,23 +201,27 @@ int32_t hopalong_gpu_set_sprite(const uint8_t *rgba, uint64_t len, uint64_t w, u
     if (!rgba || w == 0u || h == 0u || len < w * h * 4u) return 0;
     pthread_mutex_lock(&g.mu);
     free(g.sprite_rgba);
+    g.sprite_rgba = NULL;
+    g.sprite_tex = nil;
+    g.sprite_w = 0;
+    g.sprite_h = 0;
     size_t n = (size_t)(w * h * 4u);
-    g.sprite_rgba = (uint8_t *)malloc(n);
-    if (g.sprite_rgba) {
-        memcpy(g.sprite_rgba, rgba, n);
+    uint8_t *buf = (uint8_t *)malloc(n);
+    if (buf) {
+        memcpy(buf, rgba, n);
+        g.sprite_rgba = buf;
         g.sprite_w = (uint32_t)w;
         g.sprite_h = (uint32_t)h;
-        g.sprite_tex = nil;
     }
     pthread_mutex_unlock(&g.mu);
-    return g.sprite_rgba ? 1 : 0;
+    return buf ? 1 : 0;
 }
 
 int32_t hopalong_gpu_configure(uint64_t sets, uint64_t points_per_subset) {
     if (sets == 0u || points_per_subset == 0u || sets > 4096u || points_per_subset > 1000000u) return 0;
     pthread_mutex_lock(&g.mu);
     id<MTLDevice> device = g.device;
-    if (!device) { pthread_mutex_unlock(&g.mu); return 0; }
+    if (!device) { pthread_mutex_unlock(&g.mu); return 2; }
     if (g.orbit && g.cfg_sets == (uint32_t)sets && g.cfg_pps == (uint32_t)points_per_subset) {
         pthread_mutex_unlock(&g.mu);
         return 1;
@@ -256,16 +256,27 @@ int32_t hopalong_gpu_frame(const float *meta, uint64_t meta_len,
                            float sprite_size, float fog_density,
                            float block_x, float block_fps_x, int32_t enabled) {
     pthread_mutex_lock(&g.mu);
-    g.enabled = enabled != 0;
-    if (!g.enabled) { pthread_mutex_unlock(&g.mu); return 1; }
+    g.enabled = 0;
+    if (enabled == 0) { pthread_mutex_unlock(&g.mu); return 1; }
     if (!view_proj || vp_len < 16u || !camera || cam_len < 3u || !meta || meta_len < 8u) {
         pthread_mutex_unlock(&g.mu);
         return 0;
     }
     size_t meta_sets = (size_t)(meta_len / 8u);
-    if (meta_sets == 0u) { pthread_mutex_unlock(&g.mu); return 0; }
     id<MTLDevice> device = g.device;
-    if (!device) { pthread_mutex_unlock(&g.mu); return 0; }
+    if (!device || !g.orbit || meta_sets == 0u || meta_sets != (size_t)g.cfg_sets) {
+        pthread_mutex_unlock(&g.mu);
+        return 0;
+    }
+    size_t total_points = (size_t)g.cfg_sets * (size_t)g.cfg_pps;
+    for (size_t i = 0; i < meta_sets; i++) {
+        const float *m = meta + i * 8u;
+        size_t off = (size_t)(m[3] + 0.5f);
+        if (off > total_points || total_points - off < (size_t)g.cfg_pps) {
+            pthread_mutex_unlock(&g.mu);
+            return 0;
+        }
+    }
     size_t meta_bytes = meta_sets * sizeof(HopMeta);
     id<MTLBuffer> mb = [device newBufferWithLength:meta_bytes options:MTLResourceStorageModeShared];
     if (!mb) { pthread_mutex_unlock(&g.mu); return 0; }
@@ -283,7 +294,8 @@ int32_t hopalong_gpu_frame(const float *meta, uint64_t meta_len,
     }
     g.meta = mb;
     float pps = (float)g.cfg_pps;
-    if (g.orbit) { g.total_particles = (uint32_t)meta_sets * g.cfg_pps; }
+    g.total_particles = (uint32_t)((size_t)g.cfg_sets * (size_t)g.cfg_pps);
+    g.enabled = 1;
     for (int i = 0; i < 16; i++) {
         g.u.view_proj[i] = view_proj[i];
     }

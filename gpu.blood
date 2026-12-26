@@ -79,20 +79,25 @@ pub fn pack_gpu_meta(sim: HopalongSim, mut out: Vec<f32>) {
 
 /// Sends the current frame to the Metal post-pass renderer. Orbit points upload only for sets
 /// whose baked copy changed (`baked_version`); metadata and uniforms upload every frame.
-pub fn gpu_send_frame(mut s: AppState) needs { GpuParticles } {
+/// Returns 1 when the GPU drew the frame, 2 when the device is not ready yet, 0 on failure.
+pub fn gpu_send_frame(mut s: AppState) -> i32 needs { GpuParticles } {
     let sim = s.sim
     let num_sets = sim.particle_sets.len()
     let n_pts = sim.settings.points_per_subset
     if !s.gpu_cfg_ok || s.gpu_cfg_sets != num_sets || s.gpu_cfg_pps != n_pts {
-        if GpuParticles.configure(num_sets, n_pts) != 0 {
+        let rc = GpuParticles.configure(num_sets, n_pts)
+        if rc == 1 {
             s.gpu_cfg_ok = true
             s.gpu_cfg_sets = num_sets
             s.gpu_cfg_pps = n_pts
             s.gpu_baked.clear()
             for _ in 0..num_sets { s.gpu_baked.push(std.u64.MAX) }
+        } else {
+            s.gpu_cfg_ok = false
+            if rc == 2 { return 2 }
+            return 0
         }
     }
-    if !s.gpu_cfg_ok { return }
     for si in 0..num_sets {
         let ver = sim.particle_sets[si].baked_version
         if si < s.gpu_baked.len() && s.gpu_baked[si] != ver {
@@ -108,9 +113,11 @@ pub fn gpu_send_frame(mut s: AppState) needs { GpuParticles } {
                 s.gpu_points.push(0.0)
                 s.gpu_points.push(0.0)
             }
-            if GpuParticles.set_points(si, s.gpu_points.view_of(), n_pts) != 0 {
-                s.gpu_baked[si] = ver
+            if GpuParticles.set_points(si, s.gpu_points.view_of(), n_pts) == 0 {
+                s.gpu_cfg_ok = false
+                return 0
             }
+            s.gpu_baked[si] = ver
         }
     }
     pack_gpu_meta(sim, mut s.gpu_meta)
@@ -119,8 +126,12 @@ pub fn gpu_send_frame(mut s: AppState) needs { GpuParticles } {
     let cam: [f32; 3] = [uniforms.camera_pos.x, uniforms.camera_pos.y, uniforms.camera_pos.z]
     let block_x = if s.show_settings { 296.0 } else { 0.0 }
     let block_fps = if s.show_fps { s.vp_w - 92.0 } else { 0.0 }
-    let _ = GpuParticles.frame(
+    if GpuParticles.frame(
         s.gpu_meta.view_of(), vp, cam, uniforms.sprite_size, uniforms.fog_density,
         block_x, block_fps, 1i32
-    )
+    ) != 1 {
+        s.gpu_cfg_ok = false
+        return 0
+    }
+    1
 }
