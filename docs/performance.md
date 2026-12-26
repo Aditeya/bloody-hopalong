@@ -53,7 +53,13 @@ Full frame (send + scene step + present), 31 samples:
 | 2,450,000 (old maximum) | 7 × 7 × 50,000 | 15665 | 17248 | 17918 |
 | 5,000,000 (UI maximum) | 10 × 10 × 50,000 | 27040 | 30002 | 30025 |
 
-The 2.45M frame fits the 16.7 ms period of a 60 Hz display. The 5M frame does not fit 60 Hz.
+The 2.45M frame fits the 16.7 ms period of a 60 Hz display. The recorded 5M frame does not fit 60 Hz. That sweep predates the half-resolution accumulation change described below.
+
+## After the recorded run: 5M mitigation
+
+The GPU pass now uses an accumulation texture at half width and height when the particle count is above 2,500,000. The composite pass upsamples the result with its linear sampler. The panel and pill mask coordinates use `scale / factor`, and normal counts stay at full resolution. The vertex shader also converts sRGB color and fog once for each vertex instead of once for each fragment.
+
+The benchmark prints a `gpu-pass` timestamp from `MTLCommandBuffer.GPUEndTime - GPUStartTime` for each sweep point. On the shared host during this change, `present` stalled intermittently (p50 6–13 ms against a 1.1 ms minimum), so a clean 5M re-run was not possible. The dense-scene GPU test covers the factor-2 path with 2.6M particles at 640×360.
 
 ## Changes that gave the speedup
 
@@ -63,7 +69,7 @@ The 2.45M frame fits the 16.7 ms period of a 60 Hz display. The 5M frame does no
 4. Clear and tone map: each band clears its chunk with 16-byte SIMD zero stores. It adds splats into a u16 fixed-point linear buffer. Then it maps each channel through a 64K tone-map lookup table to sRGB. The lookup table replaces one `pow` call for each channel for each pixel.
 5. Resolution-independent splats: the splat radius comes from the frame height (3×3 at 720p, 5×5 at 1440p) and the width on ultrawide frames. The kernel uses 8-bit fractional weights.
 6. Shared snapshots: particle sets hold a snapshot slot and subset index. A wrap changes the slot and copies no point storage. The GPU uploads each `(snapshot version, subset)` array one time and points metadata at its offset.
-7. GPU accumulation: the particle pass accumulates linear light into an RGBA16F offscreen texture with additive blending. A composite pass applies the shared tone curve `c / (1 + c)` into the sRGB target.
+7. GPU accumulation: the particle pass accumulates linear light into an RGBA16F offscreen texture with additive blending. A composite pass applies the shared tone curve `c / (1 + c)` into the sRGB target. Above 2.5M particles the accumulation texture uses half resolution; the composite pass upsamples it with the linear sampler. The vertex shader converts sRGB color and fog once for each vertex.
 8. GPU draws: one instanced draw for each set removes integer division and modulo from the vertex shader. The vertex shader culls particles behind the camera and particles below the visibility threshold.
 9. GPU setup: the shader library and both pipelines compile during `prewarm`, before the first visible frame. Metadata uses a four-slot buffer ring.
 10. CPU allocation: pixel, splat, bucket, and accumulation buffers use bulk allocation (`Vec.zeroed_u8`, `Vec.filled`) instead of one push for each element.
@@ -107,4 +113,4 @@ The prototype (`./bloody_hopalong --bench` prints the GPU sections) draws partic
 
 - No measurement can show absolute optimality. These numbers are measured lower bounds for this pipeline on this machine.
 - Frame times vary with CPU frequency, GPU frequency, and background load. The benchmark prints p50, p95, p99, and minimum for each stage.
-- Vertex and fragment time are not separated with Metal timestamps. The sweep shows total frame cost at each particle count.
+- Vertex and fragment time are not separated with Metal timestamps. The benchmark prints the full command-buffer GPU time as `gpu-pass` for each sweep point, and the frame time includes it. On the shared host the GPU timestamps varied with host contention, so they are only reliable during an idle run.

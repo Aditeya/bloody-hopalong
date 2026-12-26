@@ -201,8 +201,9 @@ pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost, std.task
             let sc = ui.Scene.open<bloody_hopalong.Msg>(64, W, H)
             let gs = make_state(42, pts, subs, lvls, true)
             let smp = timed_frames(mut gs, mut gsh, mut sc, text, SWEEP_SAMPLES)
+            let gpu_pass_us = bloody_hopalong.GpuParticles.last_gpu_ns() / 1000
             smp.sort()
-            std.sys.Stdio.eprintln("    ${label}: p50=${percentile(smp.view_of(), 50)} us  p95=${percentile(smp.view_of(), 95)} us  p99=${percentile(smp.view_of(), 99)} us")
+            std.sys.Stdio.eprintln("    ${label}: p50=${percentile(smp.view_of(), 50)} us  p95=${percentile(smp.view_of(), 95)} us  p99=${percentile(smp.view_of(), 99)} us  gpu-pass=${gpu_pass_us} us")
         }
         let gpu_ms = gpu_p50.to_f32() / 1000.0
         std.sys.Stdio.eprintln("gpu (196k) is ${cpu_p50.to_f32() / gpu_p50.to_f32()}x faster than the same-run CPU baseline (${cpu_p50} us vs ${gpu_p50} us)")

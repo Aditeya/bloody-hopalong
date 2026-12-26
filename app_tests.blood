@@ -955,3 +955,49 @@ test "orbit parameter box is collapsed by default and toggles open" {
         assert !s.show_orbit
     }
 }
+
+test "gpu half-resolution accumulation renders a dense scene above 2.5M particles" {
+    provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if !gpu_available() { return }
+        let gsh = ui.Window.open(640.0, 360.0, "hopalong-gpu-dense", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        defer gsh.close()
+        assert gsh.is_open()
+        let scene = ui.Scene.open<Msg>(64, 640.0, 360.0)
+        let st = AppState.with_seed(51)
+        st.gpu = true
+        st.show_settings = false
+        st.show_fps = false
+        st.sim.settings.points_per_subset = 26000
+        st.sim.settings.subset_count = 10
+        st.sim.settings.level_count = 10
+        st.sim.settings.speed = 0.0
+        st.sim.full_rebuild()
+        assert st.sim.total_particles() == 2_600_000
+        assert GpuParticles.accum_scale(st.sim.total_particles()) == 2
+        let text = ui.OutlineText { advance: 8.0 }
+        let _ = gpu_upload_sprite(st.raster.sprite)
+        let _ = GpuParticles.prewarm()
+        let _ = GpuParticles.attach(gsh.host_handle(), 1i32)
+        defer { let _ = GpuParticles.attach(gsh.host_handle(), 0i32) }
+        step_frame(mut st, 0.016, 640.0, 360.0, mut gsh)
+        scene.invalidate()
+        let k1 = scene.step(st, mut gsh, text)
+        let _ = gsh.present_offscreen(mut scene, k1, scene.wants_frame())
+        step_frame(mut st, 0.016, 640.0, 360.0, mut gsh)
+        scene.invalidate()
+        let k2 = scene.step(st, mut gsh, text)
+        let _ = gsh.present_offscreen(mut scene, k2, scene.wants_frame())
+        let px: buf<u8> = std.buf.filled<u8>(640 * 360 * 4, 0u8)
+        let got = {
+            let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, 640 * 360 * 4)
+            gsh.read_pixels(mut dst)
+        }
+        assert got == 640 * 360 * 4
+        let lit: u64 = 0
+        for i in 0..(640u64 * 360u64) {
+            let off = i * 4
+            if px[off] > 16u8 || px[off + 1] > 16u8 || px[off + 2] > 16u8 { lit += 1 }
+        }
+        assert lit > 2000
+    }
+}

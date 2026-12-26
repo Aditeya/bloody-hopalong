@@ -124,3 +124,14 @@ test "wrap shares a snapshot slot instead of copying point storage" {
         assert fresh.baked_orbits.len() == 1
     }
 }
+
+test "gpu accumulation uses half resolution only above the 2.5M threshold" {
+    provide { GpuParticles } {
+        if !gpu_available() { return }
+        assert GpuParticles.accum_scale(196000) == 1
+        assert GpuParticles.accum_scale(2450000) == 1
+        assert GpuParticles.accum_scale(2500000) == 1
+        assert GpuParticles.accum_scale(2500001) == 2
+        assert GpuParticles.accum_scale(5000000) == 2
+    }
+}

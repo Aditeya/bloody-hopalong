@@ -6,6 +6,8 @@ namespace bloody_hopalong
 pub extern service GpuParticles {
     fn available() -> i32 = "hopalong_gpu_available";
     fn prewarm() -> i32 = "hopalong_gpu_prewarm";
+    fn accum_scale(particles: u64) -> i32 = "hopalong_gpu_accum_scale";
+    fn last_gpu_ns() -> u64 = "hopalong_gpu_last_ns";
     fn attach(host: u64, on: i32) -> i32 = "hopalong_gpu_attach";
     fn set_sprite(rgba: [u8], w: u64, h: u64) -> i32 = "hopalong_gpu_set_sprite";
     fn configure(sets: u64, points_per_subset: u64) -> i32 = "hopalong_gpu_configure";
