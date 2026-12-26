@@ -42,6 +42,7 @@ pub enum Msg {
     CycleTheme
     SetParticleSize { value: f32 }
     SetOrbitInterval { value: f32 }
+    SetHueShift { value: f32 }
     Capture
     CopyPreset
     PastePreset
@@ -524,6 +525,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.CycleTheme => apply_theme_mode(mut s, s.theme_mode.next())
         Msg.SetParticleSize { value } => s.sim.set_particle_scale(value)
         Msg.SetOrbitInterval { value } => s.sim.set_orbit_interval(value)
+        Msg.SetHueShift { value } => s.sim.set_hue_shift(value)
         Msg.Capture => s.capture_requested = true
         Msg.CopyPreset => s.preset_copy_requested = true
         Msg.PastePreset => s.preset_paste_requested = true
@@ -760,6 +762,10 @@ priv fn draw_orbit_body(
     slider_row(mut v, "psize_lbl", "particle_size", "Particle Size", sim_settings.particle_scale, format_fixed(sim_settings.particle_scale, 2),
         ui.kit.SliderSpec { min: PARTICLE_SCALE_MIN, max: PARTICLE_SCALE_MAX, step: 0.05, width: slider_w }, theme, label_style, value_style,
         |value| Msg.SetParticleSize { value })
+    let hue_deg = sim_settings.hue_shift * 360.0
+    slider_row(mut v, "hue_lbl", "hue_shift", "Hue Shift", hue_deg, format_fov(hue_deg),
+        ui.kit.SliderSpec { min: HUE_SHIFT_MIN * 360.0, max: HUE_SHIFT_MAX * 360.0, step: 5.0, width: slider_w }, theme, label_style, value_style,
+        |value| Msg.SetHueShift { value: value / 360.0 })
 }
 
 // ── Draw ───────────────────────────────────────────────────────────────────────

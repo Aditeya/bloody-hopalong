@@ -51,6 +51,8 @@ pub const PARTICLE_SCALE_MIN: f32 = 0.5
 pub const PARTICLE_SCALE_MAX: f32 = 2.0
 pub const ORBIT_INTERVAL_MIN: f32 = 1.0
 pub const ORBIT_INTERVAL_MAX: f32 = 10.0
+pub const HUE_SHIFT_MIN: f32 = -0.5
+pub const HUE_SHIFT_MAX: f32 = 0.5
 
 pub const ORBIT_REGEN_INTERVAL: f32 = 3.0
 pub const ORBIT_HISTORY_MAX: u64 = 8
@@ -161,6 +163,8 @@ pub struct SimSettings {
     pub particle_scale: f32 = 1.0
     /// Seconds between automatic orbit changes.
     pub orbit_interval: f32 = ORBIT_REGEN_INTERVAL
+    /// Hue rotation in turns (-0.5..0.5, mapped to -180..180 degrees).
+    pub hue_shift: f32 = 0.0
 }
 
 /// One orbit version shared by every particle set baked at that epoch.
@@ -354,6 +358,7 @@ priv fn HopalongSim.init_particle_sets(mut sim: HopalongSim) {
             let hue = if subset < sim.hue_values.len() { sim.hue_values[subset] } else { 0.0 }
             let sat = sim.settings.saturation
             let bright = sim.settings.brightness
+            let shifted_hue = wrap_hue(hue + sim.settings.hue_shift)
             sim.particle_sets.push(ParticleSetState {
                 z_position: z
                 z_rotation: 0.0
@@ -361,7 +366,7 @@ priv fn HopalongSim.init_particle_sets(mut sim: HopalongSim) {
                 subset_index: subset
                 level_index: level
                 hue
-                cached_color: hsv_to_rgba_u8(hue, sat, bright)
+                cached_color: hsv_to_rgba_u8(shifted_hue, sat, bright)
                 baked_slot: sim.latest_baked_slot
                 baked_version: sim.orbit_version
             })
@@ -415,7 +420,7 @@ pub fn HopalongSim.update(mut sim: HopalongSim, dt: f32) {
                 ps.baked_version = sim.orbit_version
                 if idx < sim.hue_values.len() {
                     ps.hue = sim.hue_values[idx]
-                    ps.cached_color = hsv_to_rgba_u8(ps.hue, sim.settings.saturation, sim.settings.brightness)
+                    ps.cached_color = hsv_to_rgba_u8(wrap_hue(ps.hue + sim.settings.hue_shift), sim.settings.saturation, sim.settings.brightness)
                 }
                 ps.needs_update = false
             }
@@ -558,9 +563,23 @@ pub fn HopalongSim.apply_orbit_params(mut sim: HopalongSim, params: OrbitParams,
 pub fn HopalongSim.refresh_colors(mut sim: HopalongSim) {
     let sat = std.f32.clamp(sim.settings.saturation, SATURATION_MIN, SATURATION_MAX)
     let bright = std.f32.clamp(sim.settings.brightness, BRIGHTNESS_MIN, BRIGHTNESS_MAX)
+    let shift = std.f32.clamp(sim.settings.hue_shift, HUE_SHIFT_MIN, HUE_SHIFT_MAX)
     for ps in mut sim.particle_sets {
-        ps.cached_color = hsv_to_rgba_u8(ps.hue, sat, bright)
+        ps.cached_color = hsv_to_rgba_u8(wrap_hue(ps.hue + shift), sat, bright)
     }
+}
+
+/// Sets the hue shift in turns, clamping and ignoring non-finite values, then refreshes colors.
+pub fn HopalongSim.set_hue_shift(mut sim: HopalongSim, value: f32) {
+    if std.f32.is_finite(value) { sim.settings.hue_shift = std.f32.clamp(value, HUE_SHIFT_MIN, HUE_SHIFT_MAX) }
+    sim.refresh_colors()
+}
+
+/// Wraps a hue value into [0, 1).
+pub fn wrap_hue(h: f32) -> f32 {
+    if !std.f32.is_finite(h) { return 0.0 }
+    let x = h - std.f32.floor(h)
+    if x < 0.0 { x + 1.0 } else { x }
 }
 
 /// Sets brightness, saturation, and fog together, clamping values and refreshing colors.

@@ -12,7 +12,7 @@ A real-time Barry Martin Hopalong orbit visualizer written in Blood. It is a rem
 - It replicates the orbit across depth levels and color subsets. The default configuration has 7 levels and 7 subsets, with 4000 points for each set (196,000 particles).
 - It moves all particle sets toward the camera. A set that passes the camera goes back to the far end of the tunnel.
 - It generates a new orbit each 3 seconds. Each set accepts the new orbit data when it next goes past the camera.
-- You can edit orbit parameters `a` through `e`, select the formula variant, set the automatic orbit interval, and adjust brightness, saturation, fog density, and particle size in the collapsed Advanced Settings box.
+- You can edit orbit parameters `a` through `e`, select the formula variant, set the automatic orbit interval, and adjust brightness, saturation, hue shift, fog density, and particle size in the collapsed Advanced Settings box.
 - You can pause the simulation, hold the current orbit, and move to the previous or next orbit. The panel shows the orbit position and the countdown to the next orbit.
 - You can follow the desktop appearance or pin the dark or light theme from the panel, the `T` key, or `--theme`.
 - You can save a clean PNG screenshot and share presets through the clipboard or the `--preset` CLI option.
@@ -92,6 +92,7 @@ saturation=0.8
 fog=0.001
 particle_scale=1
 orbit_interval=3
+hue_shift=0
 a=1.25
 b=0.85
 c=10.5
@@ -103,7 +104,7 @@ theme_mode=dark
 gpu=1
 ```
 
-`formula` is `sqrt`, `root4`, or `log`. `theme` is `dark` or `light`. `theme_mode` is `system`, `dark`, or `light`; a preset without `theme_mode` pins the theme given by `theme`. Boolean fields accept `0`, `1`, `true`, or `false`. Import rejects a bad header, syntax errors, non-finite numbers, and invalid enum text. Import clamps all numeric values to their valid ranges, and missing keys keep their default values. Use the saved file with `--preset my.preset`. An explicit `--theme` flag overrides the preset theme.
+`hue_shift` is in turns (-0.5..0.5, shown as -180..180 degrees). `formula` is `sqrt`, `root4`, or `log`. `theme` is `dark` or `light`. `theme_mode` is `system`, `dark`, or `light`; a preset without `theme_mode` pins the theme given by `theme`. Boolean fields accept `0`, `1`, `true`, or `false`. Import rejects a bad header, syntax errors, non-finite numbers, and invalid enum text. Import clamps all numeric values to their valid ranges, and missing keys keep their default values. Use the saved file with `--preset my.preset`. An explicit `--theme` flag overrides the preset theme.
 
 ### Screenshots
 
@@ -138,7 +139,7 @@ The settings panel has these controls:
 
 - Speed and rotation speed sliders, with numeric value readouts
 - Pause Simulation, Hold Orbit, Previous Orbit, and Next Orbit controls, with an orbit status line (position and countdown)
-- Advanced Settings: a collapsed box with Auto Change (seconds), the formula selector, orbit parameters `a` through `e`, and Brightness, Saturation, Fog Density, and Particle Size sliders
+- Advanced Settings: a collapsed box with Auto Change (seconds), the formula selector, orbit parameters `a` through `e`, and Brightness, Saturation, Hue Shift, Fog Density, and Particle Size sliders
 - Field of view slider, with a numeric value readout
 - Points per subset, subset count, and level count sliders
 - Mouse Locked and Center Camera check boxes with control hints
@@ -249,15 +250,15 @@ The GPU prototype sends a frame in 0–1 µs when no set wraps. Orbit points liv
 blood test
 ```
 
-The test suite has 102 tests:
+The test suite has 104 tests:
 
-- 32 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, timing, and reset tests
+- 33 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, hue, timing, and reset tests
 - 1 camera-uniform test
 - 8 rasterizer tests, including tone mapping, bucket equality, and particle size scaling
 - 6 sprite tests
 - 6 GPU glue tests
 - 6 theme tests, including theme modes
-- 43 application tests, including CLI help/version, pacing, presets, file save/load, screenshots, determinism, look controls, theme modes, orbit status, renderer status, reset, and headless Metal frame checks for both themes, the GPU post pass, and adaptive-resolution accumulation
+- 44 application tests, including CLI help/version, pacing, presets, file save/load, screenshots, determinism, look controls, theme modes, orbit status, renderer status, reset, and headless Metal frame checks for both themes, the GPU post pass, and adaptive-resolution accumulation
 
 ## License
 
