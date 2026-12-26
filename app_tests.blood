@@ -163,6 +163,7 @@ test "app renders particles and settings panel headless" {
 
 test "gpu particles render through the metal post pass" {
     provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if !gpu_available() { return }
         if ui.host_capabilities().is_empty() { return }
         let gsh = ui.Window.open(640.0, 360.0, "hopalong-gpu", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
         defer gsh.close()
@@ -199,6 +200,7 @@ test "gpu particles render through the metal post pass" {
 
 test "gpu mode keeps a cpu frame until the gpu is ready" {
     provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if !gpu_available() { return }
         if ui.host_capabilities().is_empty() { return }
         let gsh = ui.Window.open(320.0, 180.0, "hopalong-gpu-wait", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
         defer gsh.close()
@@ -232,6 +234,7 @@ test "apply_gpu_status handles not-ready, ready, and failure" {
 
 test "gpu configure rejects invalid layouts before the device is ready" {
     provide { GpuParticles } {
+        if !gpu_available() { return }
         assert GpuParticles.configure(0, 100) == 0
         assert GpuParticles.configure(49, 0) == 0
     }
@@ -239,6 +242,7 @@ test "gpu configure rejects invalid layouts before the device is ready" {
 
 test "gpu shader applies fog once per particle" {
     provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if !gpu_available() { return }
         if ui.host_capabilities().is_empty() { return }
         let gsh = ui.Window.open(1280.0, 720.0, "hopalong-gpu-fog", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
         defer gsh.close()
@@ -300,6 +304,7 @@ test "gpu shader applies fog once per particle" {
 
 test "gpu point update after present is visible in the next frame" {
     provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if !gpu_available() { return }
         if ui.host_capabilities().is_empty() { return }
         let gsh = ui.Window.open(1280.0, 720.0, "hopalong-gpu-update", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
         defer gsh.close()
@@ -459,5 +464,57 @@ test "level count change reuses orbit data and keeps parameters" {
         assert s.sim.orbit_version == version
         let p = s.sim.particle_sets[0].points[0]
         assert p[0] == first_point[0] && p[1] == first_point[1]
+    }
+}
+
+test "frame pacing waits for the deadline and never sleeps when late" {
+    assert frame_wait_ms(16_666_667, 0) == 17
+    assert frame_wait_ms(16_666_667, 16_000_000) == 1
+    assert frame_wait_ms(16_666_667, 16_666_667) == 0
+    assert frame_wait_ms(16_666_667, 20_000_000) == 0
+    assert FRAME_NS == 16_666_667
+}
+
+test "fps overlay refreshes at most twice a second" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.new()
+        s.show_fps = true
+        let invalidations: u64 = 0
+        for frame in 0..300 {
+            // Worst case: the measured FPS changes each frame.
+            s.fps_window = FpsWindow {}
+            s.fps_window.push(1.0 / (30.0 + frame.to_f32() * 0.1))
+            if refresh_fps(mut s, frame) { invalidations += 1 }
+        }
+        assert invalidations <= 10
+        assert fps_refresh_due(0) && fps_refresh_due(30) && !fps_refresh_due(29)
+    }
+}
+
+test "layout rects match panel and fps pill geometry" {
+    provide { std.sys.Clock.Live } {
+    let p = panel_rect(720.0)
+    assert p.x0 == PANEL_MARGIN && p.y0 == PANEL_MARGIN
+    assert p.x1 == PANEL_MARGIN + PANEL_W
+    assert p.y1 == 720.0 - PANEL_MARGIN
+    assert p.x1 == 288.0
+    let pill = fps_pill_rect(1280.0, fps_label(60).len())
+    assert pill.x1 == 1280.0 - FPS_MARGIN_RIGHT
+    assert pill.y0 == FPS_MARGIN_TOP && pill.y1 - pill.y0 == FPS_PILL_H
+    assert pill.x1 - pill.x0 == 78.0
+    let wide = fps_pill_rect(1280.0, fps_label(1234).len())
+    assert wide.x1 - wide.x0 == 96.0
+    assert wide.x1 == pill.x1 && wide.x0 < pill.x0
+    let s = AppState.new()
+    s.show_settings = false
+    s.show_fps = false
+    let (a, b) = gpu_mask_rects(s)
+    assert a[2] == 0.0 && b[2] == 0.0
+    s.show_settings = true
+    s.show_fps = true
+    s.fps_shown = 1234
+    let (pa, fb) = gpu_mask_rects(s)
+    assert pa[2] == panel_rect(s.vp_h).x1 && pa[0] == PANEL_MARGIN
+    assert fb[0] == fps_pill_rect(s.vp_w, 8).x0 && fb[2] == s.vp_w - FPS_MARGIN_RIGHT
     }
 }

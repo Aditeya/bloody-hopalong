@@ -1,0 +1,77 @@
+namespace bloody_hopalong
+
+test "gpu sprite crop filters the central 64px to 16px" {
+    let s = Sprite.glow()
+    // Non-128 sprite: bytes replicate luminance at source size.
+    let glow_rgba = gpu_sprite_rgba(s)
+    assert gpu_sprite_size(s) == (64, 64)
+    assert glow_rgba.len() == 64 * 64 * 4
+    assert glow_rgba[0] == s.lum[0] && glow_rgba[1] == s.lum[0] && glow_rgba[3] == s.lum[0]
+    let idx = (32 * 64 + 32) * 4
+    assert glow_rgba[idx] == s.lum[32 * 64 + 32]
+
+    // 128x128 sprite: central 64px crop box-filtered 4x to 16x16.
+    let lum = Vec.with_capacity<u8>(128 * 128)
+    for _ in 0..(128u64 * 128u64) { lum.push(100u8) }
+    for y in 32..36 {
+        for x in 32..36 { lum[y * 128 + x] = 200u8 }
+    }
+    let big = Sprite { w: 128, h: 128, lum }
+    assert gpu_sprite_size(big) == (16, 16)
+    let rgba = gpu_sprite_rgba(big)
+    assert rgba.len() == 16 * 16 * 4
+    // Output texel (0,0) averages the 4x4 block at source (32,32).
+    assert rgba[0] == 200u8 && rgba[3] == 200u8
+    // Output texel (4,0) starts at source x=48, outside the block.
+    assert rgba[16] == 100u8
+    // Source (31, 31) is outside the crop and does not affect the output.
+    assert rgba[15 * 16 * 4 + 15 * 4] == 100u8
+}
+
+test "mat4_cols flattens columns in order" {
+    let m = math.Mat4.from_cols(
+        math.Vec4 { x: 1.0, y: 2.0, z: 3.0, w: 4.0 },
+        math.Vec4 { x: 5.0, y: 6.0, z: 7.0, w: 8.0 },
+        math.Vec4 { x: 9.0, y: 10.0, z: 11.0, w: 12.0 },
+        math.Vec4 { x: 13.0, y: 14.0, z: 15.0, w: 16.0 },
+    )
+    let cols = mat4_cols(m)
+    for i in 0..16 { assert cols[i] == (i + 1).to_f32() }
+    let sim = HopalongSim.with_seed(1)
+    let u = build_uniforms(sim, 16.0 / 9.0)
+    let vp = mat4_cols(u.view_proj)
+    assert vp[0] == u.view_proj.x_axis.x && vp[3] == u.view_proj.x_axis.w
+    assert vp[12] == u.view_proj.w_axis.x && vp[15] == u.view_proj.w_axis.w
+    for v in vp { assert std.f32.abs(v) < 1.0e9 }
+}
+
+test "pack_gpu_meta writes eight floats per set" {
+    let sim = HopalongSim.with_seed(7)
+    sim.camera_z = 900.0
+    sim.particle_sets[0].z_rotation = 0.5
+    sim.particle_sets[0].z_position = 12.5
+    let out: Vec<f32> = []
+    pack_gpu_meta(sim, mut out)
+    let sets = sim.particle_sets.len()
+    let pps = sim.settings.points_per_subset
+    assert sets == 49 && pps == 4000
+    assert out.len() == sets * 8
+    for i in 0..sets {
+        let ps = sim.particle_sets[i]
+        let o = i * 8
+        assert out[o] == ps.z_position
+        assert std.f32.abs(out[o + 1] * out[o + 1] + out[o + 2] * out[o + 2] - 1.0) < 0.001
+        assert out[o + 3] == (i * pps).to_f32()
+        let c = ps.cached_color
+        assert std.f32.abs(out[o + 4] - c[0].to_f32() / 255.0) < 0.0001
+        assert std.f32.abs(out[o + 5] - c[1].to_f32() / 255.0) < 0.0001
+        assert std.f32.abs(out[o + 6] - c[2].to_f32() / 255.0) < 0.0001
+        assert out[o + 7] == 1.0
+    }
+    assert out[0] == 12.5
+    assert std.f32.abs(out[1] - std.f32.sin(0.5)) < 0.0001
+    assert std.f32.abs(out[2] - std.f32.cos(0.5)) < 0.0001
+    // Re-packing clears the previous length.
+    pack_gpu_meta(sim, mut out)
+    assert out.len() == sets * 8
+}

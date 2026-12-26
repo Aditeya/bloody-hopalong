@@ -4,18 +4,37 @@
 namespace bloody_hopalong
 
 pub extern service GpuParticles {
+    fn available() -> i32 = "hopalong_gpu_available";
     fn attach(host: u64, on: i32) -> i32 = "hopalong_gpu_attach";
     fn set_sprite(rgba: [u8], w: u64, h: u64) -> i32 = "hopalong_gpu_set_sprite";
     fn configure(sets: u64, points_per_subset: u64) -> i32 = "hopalong_gpu_configure";
     fn set_points(set_index: u64, points: [f32], points_per_subset: u64) -> i32 = "hopalong_gpu_set_points";
     fn frame(meta: [f32], view_proj: [f32], camera: [f32], sprite_size: f32, fog_density: f32,
-             block_x: f32, block_fps_x: f32, enabled: i32) -> i32 = "hopalong_gpu_frame";
+             panel_rect: [f32], fps_rect: [f32], enabled: i32) -> i32 = "hopalong_gpu_frame";
+}
+
+/// True when the target has a usable GPU post-pass backend.
+pub fn gpu_available() -> bool needs { GpuParticles } {
+    GpuParticles.available() != 0
 }
 
 /// Uploads the galaxy sprite core as RGBA with `lum` in all four bytes (the original renderer
 /// sets alpha to the pixel luminance). The 128px sprite is cropped to its central 64px and
 /// box-filtered 4x to 16px, matching the 0.25x billboard that samples its bright core.
 pub fn gpu_upload_sprite(sprite: Sprite) -> i32 needs { GpuParticles } {
+    let rgba = gpu_sprite_rgba(sprite)
+    let (w, h) = gpu_sprite_size(sprite)
+    GpuParticles.set_sprite(rgba.view_of(), w, h)
+}
+
+/// Sprite dimensions sent to the GPU: 16x16 for the 128px galaxy sprite, else the source size.
+pub fn gpu_sprite_size(sprite: Sprite) -> (u64, u64) {
+    if sprite.w == 128 && sprite.h == 128 { (16, 16) } else { (sprite.w, sprite.h) }
+}
+
+/// RGBA bytes sent to the GPU: the galaxy sprite core is cropped to its central 64px and
+/// box-filtered 4x to 16px; any other sprite is replicated from luminance.
+pub fn gpu_sprite_rgba(sprite: Sprite) -> Vec<u8> {
     if sprite.w == 128 && sprite.h == 128 {
         let rgba = Vec.with_capacity<u8>(16 * 16 * 4)
         for y in 0..16 {
@@ -35,7 +54,7 @@ pub fn gpu_upload_sprite(sprite: Sprite) -> i32 needs { GpuParticles } {
                 rgba.push(l)
             }
         }
-        return GpuParticles.set_sprite(rgba.view_of(), 16, 16)
+        return rgba
     }
     let rgba = Vec.with_capacity<u8>(sprite.w * sprite.h * 4)
     for l in sprite.lum {
@@ -44,7 +63,7 @@ pub fn gpu_upload_sprite(sprite: Sprite) -> i32 needs { GpuParticles } {
         rgba.push(l)
         rgba.push(l)
     }
-    GpuParticles.set_sprite(rgba.view_of(), sprite.w, sprite.h)
+    rgba
 }
 
 /// Flattens a column-major `Mat4` into 16 floats.
@@ -124,11 +143,10 @@ pub fn gpu_send_frame(mut s: AppState) -> i32 needs { GpuParticles } {
     let uniforms = build_uniforms(sim, s.vp_w / s.vp_h)
     let vp = mat4_cols(uniforms.view_proj)
     let cam: [f32; 3] = [uniforms.camera_pos.x, uniforms.camera_pos.y, uniforms.camera_pos.z]
-    let block_x = if s.show_settings { 296.0 } else { 0.0 }
-    let block_fps = if s.show_fps { s.vp_w - 92.0 } else { 0.0 }
+    let (panel, fps) = gpu_mask_rects(s)
     if GpuParticles.frame(
         s.gpu_meta.view_of(), vp, cam, uniforms.sprite_size, uniforms.fog_density,
-        block_x, block_fps, 1i32
+        panel, fps, 1i32
     ) != 1 {
         s.gpu_cfg_ok = false
         return 0

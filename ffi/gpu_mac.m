@@ -25,8 +25,9 @@ typedef struct {
 typedef struct {
     float view_proj[16];
     float camera_sprite[4];  // xyz = camera position, w = sprite size
-    float params[4];         // x = fog density, y = points per subset, z = block x, w = scale
-    float fps[4];            // x = block fps x, y = w_pt, z = h_pt, w = unused
+    float params[4];         // x = fog density, y = points per subset, z/w unused, w = scale at draw
+    float panel_rect[4];     // x0, y0, x1, y1 in points; inactive when x1 <= x0
+    float fps_rect[4];       // x0, y0, x1, y1 in points; inactive when x1 <= x0
 } HopUniforms;
 
 static const char *kShader =
@@ -37,7 +38,8 @@ static const char *kShader =
     "    float4x4 view_proj;\n"
     "    float4 camera_sprite;\n"
     "    float4 params;\n"
-    "    float4 fps;\n"
+    "    float4 panel_rect;\n"
+    "    float4 fps_rect;\n"
     "};\n"
     "\n"
     "struct HopMeta {\n"
@@ -90,8 +92,10 @@ static const char *kShader =
     "                        texture2d<float> sprite [[texture(0)]],\n"
     "                        sampler samp [[sampler(0)]]) {\n"
     "    float2 pt = in.clip_pos.xy / u.params.w;\n"
-    "    if (u.params.z > 0.0 && pt.x < u.params.z) discard_fragment();\n"
-    "    if (u.fps.x > 0.0 && pt.x > u.fps.x && pt.y > 9.5 && pt.y < 36.5) discard_fragment();\n"
+    "    float4 pr = u.panel_rect;\n"
+    "    if (pr.z > pr.x && pt.x >= pr.x && pt.x <= pr.z && pt.y >= pr.y && pt.y <= pr.w) discard_fragment();\n"
+    "    float4 fr = u.fps_rect;\n"
+    "    if (fr.z > fr.x && pt.x >= fr.x && pt.x <= fr.z && pt.y >= fr.y && pt.y <= fr.w) discard_fragment();\n"
     "    float4 tex_color = sprite.sample(samp, in.uv);\n"
     "    if (tex_color.a < 0.2) discard_fragment();\n"
     "    return float4(tex_color.rgb * tex_color.a * in.color.rgb * in.fog * 1.5, 1.0);\n"
@@ -201,6 +205,10 @@ static void hopalong_post_pass(void *ctx, void *mtl_device, void *mtl_cmd_buf,
     pthread_mutex_unlock(&g.mu);
 }
 
+int32_t hopalong_gpu_available(void) {
+    return MTLCreateSystemDefaultDevice() != nil ? 1 : 0;
+}
+
 int32_t hopalong_gpu_attach(uint64_t host, int32_t on) {
     if (host == 0u) return 0;
     blood_mac_set_post_pass(host, on != 0 ? hopalong_post_pass : NULL, NULL);
@@ -266,11 +274,14 @@ int32_t hopalong_gpu_frame(const float *meta, uint64_t meta_len,
                            const float *view_proj, uint64_t vp_len,
                            const float *camera, uint64_t cam_len,
                            float sprite_size, float fog_density,
-                           float block_x, float block_fps_x, int32_t enabled) {
+                           const float *panel_rect, uint64_t panel_len,
+                           const float *fps_rect, uint64_t fps_len,
+                           int32_t enabled) {
     pthread_mutex_lock(&g.mu);
     g.enabled = 0;
     if (enabled == 0) { pthread_mutex_unlock(&g.mu); return 1; }
-    if (!view_proj || vp_len < 16u || !camera || cam_len < 3u || !meta || meta_len < 8u) {
+    if (!view_proj || vp_len < 16u || !camera || cam_len < 3u || !meta || meta_len < 8u
+        || !panel_rect || panel_len < 4u || !fps_rect || fps_len < 4u) {
         pthread_mutex_unlock(&g.mu);
         return 0;
     }
@@ -317,12 +328,12 @@ int32_t hopalong_gpu_frame(const float *meta, uint64_t meta_len,
     g.u.camera_sprite[3] = sprite_size;
     g.u.params[0] = fog_density;
     g.u.params[1] = pps;
-    g.u.params[2] = block_x;
+    g.u.params[2] = 0.0f;
     g.u.params[3] = 1.0f;
-    g.u.fps[0] = block_fps_x;
-    g.u.fps[1] = 0.0f;
-    g.u.fps[2] = 0.0f;
-    g.u.fps[3] = 0.0f;
+    for (int i = 0; i < 4; i++) {
+        g.u.panel_rect[i] = panel_rect[i];
+        g.u.fps_rect[i] = fps_rect[i];
+    }
     pthread_mutex_unlock(&g.mu);
     return 1;
 }
