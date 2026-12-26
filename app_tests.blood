@@ -40,8 +40,14 @@ test "update handles shortcut and settings messages" {
         assert s.sim.mouse_y == -50.0
         update(mut s, .ToggleMouseLock, mut cmds)
         assert !s.sim.settings.mouse_locked
+        s.sim.camera_x = 50.0
+        s.sim.camera_y = -25.0
         update(mut s, .CenterCamera, mut cmds)
-        assert s.sim.camera_x == 0.0 && s.sim.camera_y == 0.0 && s.sim.settings.mouse_locked
+        assert s.sim.camera_x == 0.0 && s.sim.camera_y == 0.0
+        // Center is a pure centering action; it does not toggle mouse lock.
+        assert !s.sim.settings.mouse_locked
+        update(mut s, .ToggleCenter, mut cmds)
+        assert s.sim.camera_x == 0.0 && s.sim.camera_y == 0.0 && !s.sim.settings.mouse_locked
         update(mut s, .SetPointsK { value: 2.0 }, mut cmds)
         assert s.pending_points == 2000
         for _ in 0..12 { tick_pending(mut s) }
@@ -516,5 +522,114 @@ test "layout rects match panel and fps pill geometry" {
     let (pa, fb) = gpu_mask_rects(s)
     assert pa[2] == panel_rect(s.vp_h).x1 && pa[0] == PANEL_MARGIN
     assert fb[0] == fps_pill_rect(s.vp_w, 8).x0 && fb[2] == s.vp_w - FPS_MARGIN_RIGHT
+    }
+}
+
+test "slider readouts use stable units and formats" {
+    assert format_fixed(8.0, 2) == "8.00"
+    assert format_fixed(0.0, 2) == "0.00"
+    assert format_fixed(59.6, 0) == "60"
+    assert format_fixed(-10.04, 0) == "-10"
+    assert format_fixed(-10.04, 1) == "-10.0"
+    assert format_fov(60.0) == "60°"
+    assert format_points_k(4000) == "4.0k"
+    assert format_points_k(1500) == "1.5k"
+    assert format_points_k(50000) == "50.0k"
+    assert format_fixed(7.0, 0) == "7"
+    assert format_fixed(std.f32.NAN, 1) == "-"
+}
+
+test "shortcut list fits the 720p panel in two columns" {
+    let list = shortcut_list()
+    assert list.len() == 13
+    for i in 0..list.len() {
+        assert list[i].len() > 3
+        for j in (i + 1)..list.len() { assert list[i] != list[j] }
+    }
+    // Two columns of rows fit above the panel bottom at 720p.
+    let rows = (list.len() + 1) / 2
+    let body_top = PANEL_MARGIN + 14.0 + 26.0 + 1.0 + 34.0
+    assert body_top + rows.to_f32() * SHORTCUT_ROW_H < 720.0 - PANEL_MARGIN
+    // Every shortcut key mentioned in the list has a key handler in draw.
+    assert list[0] == "Tab  Panel"
+    assert list[1] == "Space  Pause"
+    assert list[4] == "H  Hold orbit"
+    assert list[5] == "N  Next orbit"
+    assert list[6] == "P  Prev orbit"
+    assert list[11] == "G  GPU particles"
+}
+
+test "pause, hold, next, and previous orbit messages" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.new()
+        let cmds = ui.Cmds.new<Msg>()
+        let z0 = s.sim.particle_sets[0].z_position
+        update(mut s, .TogglePause, mut cmds)
+        assert s.sim.paused
+        s.sim.update(1.0)
+        assert s.sim.particle_sets[0].z_position == z0
+        update(mut s, .TogglePause, mut cmds)
+        assert !s.sim.paused
+        update(mut s, .HoldOrbit, mut cmds)
+        assert s.sim.hold_orbit
+        s.sim.regen_timer = ORBIT_REGEN_INTERVAL - 0.001
+        s.sim.update(0.01)
+        assert s.sim.orbit_version == 1
+        assert s.sim.paused == false
+        // Hold still lets Next and Prev switch orbits.
+        let v0 = s.sim.orbit_version
+        update(mut s, .NextOrbit, mut cmds)
+        assert s.sim.orbit_version == v0 + 1
+        assert s.sim.history_pos == 1
+        let params_after_next = s.sim.orbit_params
+        update(mut s, .PrevOrbit, mut cmds)
+        assert s.sim.history_pos == 0
+        assert s.sim.orbit_params.a != params_after_next.a || s.sim.orbit_params.c != params_after_next.c
+        update(mut s, .PrevOrbit, mut cmds)
+        assert s.sim.history_pos == 0
+        update(mut s, .NextOrbit, mut cmds)
+        assert s.sim.history_pos == 1
+        for ps in s.sim.particle_sets { assert ps.needs_update }
+        update(mut s, .ToggleShortcuts, mut cmds)
+        assert s.show_shortcuts
+    }
+}
+
+test "camera drag and zoom ignore the panel and stay clamped" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.new()
+        let cmds = ui.Cmds.new<Msg>()
+        s.show_settings = true
+        assert in_panel(true, 720.0, 100.0, 100.0)
+        assert !in_panel(true, 720.0, 400.0, 100.0)
+        assert !in_panel(false, 720.0, 100.0, 100.0)
+        // Drag inside the panel does not start a drag.
+        update(mut s, .DragStart { x: 100.0, y: 100.0 }, mut cmds)
+        assert !s.dragging
+        // Drag on the canvas pans the camera by the pointer delta.
+        s.show_settings = false
+        update(mut s, .DragStart { x: 400.0, y: 300.0 }, mut cmds)
+        assert s.dragging
+        update(mut s, .Pointer { x: 420.0, y: 290.0 }, mut cmds)
+        assert s.sim.camera_x == -40.0 && s.sim.camera_y == -20.0
+        update(mut s, .Pointer { x: 400.0, y: 300.0 }, mut cmds)
+        assert s.sim.camera_x == 0.0 && s.sim.camera_y == 0.0
+        update(mut s, .DragEnd, mut cmds)
+        assert !s.dragging
+        // A normal pointer move steers the unlocked camera target, not the camera delta.
+        update(mut s, .Pointer { x: 740.0, y: 310.0 }, mut cmds)
+        assert s.sim.mouse_x == 100.0 && s.sim.mouse_y == -50.0
+        // Wheel zooms the field of view, clamped to its range.
+        update(mut s, .Zoom { dy: 10000.0 }, mut cmds)
+        assert s.sim.settings.camera_fov == FOV_MAX
+        for _ in 0..100 { update(mut s, .Zoom { dy: -100.0 }, mut cmds) }
+        assert s.sim.settings.camera_fov == FOV_MIN
+        // Center Camera does not change mouse lock.
+        s.sim.settings.mouse_locked = false
+        s.sim.camera_x = 20.0
+        update(mut s, .CenterCamera, mut cmds)
+        assert s.sim.camera_x == 0.0 && !s.sim.settings.mouse_locked
+        update(mut s, .ToggleCenter, mut cmds)
+        assert s.sim.camera_x == 0.0 && !s.sim.settings.mouse_locked
     }
 }

@@ -43,6 +43,7 @@ pub const LEVELS_MIN: u64 = 1
 pub const LEVELS_MAX: u64 = 10
 
 pub const ORBIT_REGEN_INTERVAL: f32 = 3.0
+pub const ORBIT_HISTORY_MAX: u64 = 8
 priv const CAMERA_LERP_FACTOR: f32 = 0.05
 pub const MAX_DT: f32 = 1.0 / 20.0
 
@@ -55,6 +56,13 @@ pub struct OrbitParams {
     pub c: f32 = 0.0
     pub d: f32 = 0.0
     pub e: f32 = 0.0
+}
+
+/// One generated orbit plus the colors that go with it, kept for next/previous navigation.
+pub struct OrbitSnapshot {
+    pub params: OrbitParams
+    pub subsets: Vec<Vec<[f32; 2]>>
+    pub hues: Vec<f32>
 }
 
 @derive(Copy, Show)
@@ -112,6 +120,13 @@ pub struct HopalongSim {
     pub regen_timer: f32
     pub needs_rebuild: bool
     pub orbit_version: u64
+    /// True when Space paused the simulation; rendering and FPS stay live.
+    pub paused: bool
+    /// True when H holds the current orbit; automatic regeneration stops but N/P still work.
+    pub hold_orbit: bool
+    /// Visited orbits for previous/next navigation; `history_pos` is the current entry.
+    pub orbit_history: Vec<OrbitSnapshot>
+    pub history_pos: u64
     rng: std.rand.Rng
 }
 
@@ -130,6 +145,10 @@ pub fn HopalongSim.with_seed(seed: u64) -> HopalongSim {
         regen_timer: 0.0
         needs_rebuild: false
         orbit_version: 0
+        paused: false
+        hold_orbit: false
+        orbit_history: []
+        history_pos: 0
         rng: std.rand.seeded(seed)
     }
     sim.full_rebuild()
@@ -153,6 +172,44 @@ pub fn HopalongSim.full_rebuild(mut sim: HopalongSim) {
     sim.init_particle_sets()
     sim.regen_timer = 0.0
     sim.needs_rebuild = false
+    sim.orbit_history.clear()
+    sim.orbit_history.push(sim.current_snapshot())
+    sim.history_pos = 0
+}
+
+priv fn HopalongSim.current_snapshot(sim: HopalongSim) -> OrbitSnapshot {
+    OrbitSnapshot {
+        params: sim.orbit_params
+        subsets: sim.orbit_subsets.clone()
+        hues: sim.hue_values.clone()
+    }
+}
+
+/// Stores the current orbit after the history cursor, dropping any forward branch.
+priv fn HopalongSim.record_history(mut sim: HopalongSim) {
+    let kept = Vec.with_capacity<OrbitSnapshot>(sim.history_pos + 2)
+    let stop = std.num.min<u64>(sim.history_pos + 1, sim.orbit_history.len())
+    for i in 0..stop {
+        let snap = sim.orbit_history[i]
+        kept.push(OrbitSnapshot {
+            params: snap.params
+            subsets: snap.subsets.clone()
+            hues: snap.hues.clone()
+        })
+    }
+    kept.push(sim.current_snapshot())
+    let start = if kept.len() > ORBIT_HISTORY_MAX { kept.len() - ORBIT_HISTORY_MAX } else { 0 }
+    if start > 0 {
+        let trimmed = Vec.with_capacity<OrbitSnapshot>(ORBIT_HISTORY_MAX)
+        for i in start..kept.len() {
+            let snap = kept[i]
+            trimmed.push(OrbitSnapshot { params: snap.params, subsets: snap.subsets.clone(), hues: snap.hues.clone() })
+        }
+        sim.orbit_history = move trimmed
+    } else {
+        sim.orbit_history = move kept
+    }
+    sim.history_pos = sim.orbit_history.len() - 1
 }
 
 priv fn HopalongSim.shuffle_params(mut sim: HopalongSim) {
@@ -207,6 +264,8 @@ pub fn HopalongSim.update(mut sim: HopalongSim, dt: f32) {
     sim.camera_x = std.f32.clamp(sim.camera_x, -CAMERA_BOUND, CAMERA_BOUND)
     sim.camera_y = std.f32.clamp(sim.camera_y, -CAMERA_BOUND, CAMERA_BOUND)
 
+    if sim.paused { return }
+
     let speed = sim.settings.speed * step_dt
     let rot = sim.settings.rotation_speed * step_dt
     let cam_z = sim.camera_z
@@ -233,10 +292,13 @@ pub fn HopalongSim.update(mut sim: HopalongSim, dt: f32) {
         }
     }
 
-    sim.regen_timer += step_dt
-    if sim.regen_timer >= ORBIT_REGEN_INTERVAL {
-        sim.regen_timer = 0.0
-        sim.regenerate_orbit()
+    // Hold stops automatic regeneration, and a stopped simulation keeps its orbit.
+    if !sim.hold_orbit && sim.settings.speed > 0.0 {
+        sim.regen_timer += step_dt
+        if sim.regen_timer >= ORBIT_REGEN_INTERVAL {
+            sim.regen_timer = 0.0
+            sim.regenerate_orbit()
+        }
     }
 }
 
@@ -251,15 +313,62 @@ pub fn HopalongSim.regenerate_orbit(mut sim: HopalongSim) {
     for ps in mut sim.particle_sets {
         ps.needs_update = true
     }
+    sim.record_history()
 }
 
-/// Centres the camera and toggles mouse lock.
+/// Switches to the next orbit in history, or generates a new orbit at the end of history.
+pub fn HopalongSim.next_orbit(mut sim: HopalongSim) {
+    if sim.history_pos + 1 < sim.orbit_history.len() {
+        sim.history_pos += 1
+        sim.restore_history(sim.history_pos)
+    } else {
+        sim.regenerate_orbit()
+    }
+}
+
+/// Switches to the previous orbit in history; stays put at the oldest entry.
+pub fn HopalongSim.prev_orbit(mut sim: HopalongSim) {
+    if sim.history_pos > 0 {
+        sim.history_pos -= 1
+        sim.restore_history(sim.history_pos)
+    }
+}
+
+priv fn HopalongSim.restore_history(mut sim: HopalongSim, idx: u64) {
+    if idx >= sim.orbit_history.len() { return }
+    let params = sim.orbit_history[idx].params
+    let subsets = sim.orbit_history[idx].subsets.clone()
+    let hues = sim.orbit_history[idx].hues.clone()
+    sim.orbit_params = params
+    sim.orbit_subsets = move subsets
+    sim.hue_values = move hues
+    sim.orbit_version = sim.orbit_version.wrapping_add(1)
+    for ps in mut sim.particle_sets {
+        ps.needs_update = true
+    }
+    sim.regen_timer = 0.0
+}
+
+/// Centres the camera without changing mouse lock.
 pub fn HopalongSim.center_camera(mut sim: HopalongSim) {
     sim.camera_x = 0.0
     sim.camera_y = 0.0
     sim.mouse_x = 0.0
     sim.mouse_y = 0.0
-    sim.settings.mouse_locked = !sim.settings.mouse_locked
+}
+
+/// Moves the camera by a pointer drag delta in logical points (direct camera control).
+pub fn HopalongSim.drag_camera(mut sim: HopalongSim, dx: f32, dy: f32) {
+    sim.camera_x = std.f32.clamp(sim.camera_x - dx * 2.0, -CAMERA_BOUND, CAMERA_BOUND)
+    sim.camera_y = std.f32.clamp(sim.camera_y + dy * 2.0, -CAMERA_BOUND, CAMERA_BOUND)
+    // Keep the unlocked pointer target in sync so the camera stays where it was dragged.
+    sim.mouse_x = sim.camera_x
+    sim.mouse_y = -sim.camera_y
+}
+
+/// Zooms the camera field of view by a wheel delta (positive scroll zooms out).
+pub fn HopalongSim.zoom_camera(mut sim: HopalongSim, dy: f32) {
+    sim.settings.camera_fov = std.f32.clamp(sim.settings.camera_fov + dy * 0.05, FOV_MIN, FOV_MAX)
 }
 
 /// Changes the depth level count and reuses the current orbit data and hues.
@@ -286,6 +395,9 @@ pub fn HopalongSim.resize_orbit(mut sim: HopalongSim, subset_count: u64, points_
     sim.orbit_version = sim.orbit_version.wrapping_add(1)
     sim.init_particle_sets()
     sim.regen_timer = 0.0
+    sim.orbit_history.clear()
+    sim.orbit_history.push(sim.current_snapshot())
+    sim.history_pos = 0
 }
 
 /// Resets all settings to defaults and triggers a full rebuild.

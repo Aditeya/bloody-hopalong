@@ -24,6 +24,14 @@ pub enum Msg {
     SetPointsK { value: f32 }
     SetSubsets { value: f32 }
     SetLevels { value: f32 }
+    TogglePause
+    HoldOrbit
+    NextOrbit
+    PrevOrbit
+    ToggleShortcuts
+    DragStart { x: f32, y: f32 }
+    DragEnd
+    Zoom { dy: f32 }
 }
 
 /// Frame budget at 60 Hz in nanoseconds.
@@ -160,6 +168,12 @@ pub struct AppState {
     pub pending_subsets: u64
     pub pending_levels: u64
     pub pending_frames: u64
+    /// True when the Keyboard Shortcuts list is expanded.
+    pub show_shortcuts: bool
+    /// Canvas drag state for direct camera control.
+    pub dragging: bool
+    pub drag_x: f32
+    pub drag_y: f32
 }
 
 pub fn AppState.new() -> AppState needs { std.sys.Clock } {
@@ -187,6 +201,10 @@ pub fn AppState.new() -> AppState needs { std.sys.Clock } {
         pending_subsets: 0
         pending_levels: 0
         pending_frames: 0
+        show_shortcuts: false
+        dragging: false
+        drag_x: 0.0
+        drag_y: 0.0
     }
 }
 
@@ -268,9 +286,26 @@ pub fn apply_gpu_status(mut s: AppState, rc: i32) -> bool {
 pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         Msg.Pointer { x, y } => {
-            s.sim.mouse_x = x - s.vp_w * 0.5
-            s.sim.mouse_y = y - s.vp_h * 0.5
+            if s.dragging {
+                let dx = x - s.drag_x
+                let dy = y - s.drag_y
+                s.drag_x = x
+                s.drag_y = y
+                s.sim.drag_camera(dx, dy)
+            } else {
+                s.sim.mouse_x = x - s.vp_w * 0.5
+                s.sim.mouse_y = y - s.vp_h * 0.5
+            }
         }
+        Msg.DragStart { x, y } => {
+            if !in_panel(s.show_settings, s.vp_h, x, y) {
+                s.dragging = true
+                s.drag_x = x
+                s.drag_y = y
+            }
+        }
+        Msg.DragEnd => s.dragging = false
+        Msg.Zoom { dy } => s.sim.zoom_camera(dy)
         Msg.ToggleSettings => s.show_settings = !s.show_settings
         Msg.SpeedUp => s.sim.settings.speed = std.f32.min(s.sim.settings.speed + 15.0, SPEED_MAX)
         Msg.SpeedDown => s.sim.settings.speed = std.f32.max(s.sim.settings.speed - 15.0, SPEED_MIN)
@@ -279,20 +314,12 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.ResetDefaults => s.sim.reset_defaults()
         Msg.ToggleMouseLock => s.sim.settings.mouse_locked = !s.sim.settings.mouse_locked
         Msg.CenterCamera => s.sim.center_camera()
-        Msg.ToggleCenter => {
-            let centered = s.sim.settings.mouse_locked
-                && std.f32.abs(s.sim.camera_x) < 1.0
-                && std.f32.abs(s.sim.camera_y) < 1.0
-            if centered {
-                s.sim.settings.mouse_locked = false
-            } else {
-                s.sim.camera_x = 0.0
-                s.sim.camera_y = 0.0
-                s.sim.mouse_x = 0.0
-                s.sim.mouse_y = 0.0
-                s.sim.settings.mouse_locked = true
-            }
-        }
+        Msg.ToggleCenter => s.sim.center_camera()
+        Msg.TogglePause => s.sim.paused = !s.sim.paused
+        Msg.HoldOrbit => s.sim.hold_orbit = !s.sim.hold_orbit
+        Msg.NextOrbit => s.sim.next_orbit()
+        Msg.PrevOrbit => s.sim.prev_orbit()
+        Msg.ToggleShortcuts => s.show_shortcuts = !s.show_shortcuts
         Msg.ToggleFullscreen => cmds.fullscreen()
         Msg.ToggleFps => {
             s.show_fps = !s.show_fps
@@ -350,19 +377,85 @@ pub fn format_number(n: u64) -> str {
     out
 }
 
+/// True when a logical point lies inside the open settings panel.
+pub fn in_panel(show_settings: bool, vp_h: f32, x: f32, y: f32) -> bool {
+    if !show_settings { return false }
+    let r = panel_rect(vp_h)
+    x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1
+}
+
+/// Formats a float with a fixed number of decimals (0, 1, or 2) without exponent notation.
+pub fn format_fixed(value: f32, decimals: u64) -> str {
+    if !std.f32.is_finite(value) { return "-" }
+    let neg = value < 0.0
+    let scale: f32 = if decimals == 0 { 1.0 } else if decimals == 1 { 10.0 } else { 100.0 }
+    let rounded = std.f32.round(std.f32.abs(value) * scale)
+    let n: u64 = if rounded >= 9.0e15 { 9_000_000_000_000_000u64 } else { rounded.to_u64() }
+    if decimals == 0 {
+        if neg && n > 0 { return "-$n" }
+        return "$n"
+    }
+    let div: u64 = if decimals == 1 { 10 } else { 100 }
+    let whole = n / div
+    let frac = n % div
+    let frac_s = if decimals == 1 {
+        "$frac"
+    } else if frac < 10 {
+        "0$frac"
+    } else {
+        "$frac"
+    }
+    let body = "${whole}.${frac_s}"
+    if neg && n > 0 { "-${body}" } else { body }
+}
+
+pub fn format_fov(v: f32) -> str {
+    "${format_fixed(v, 0)}°"
+}
+
+pub fn format_points_k(count: u64) -> str {
+    "${format_fixed(count.to_f32() / 1000.0, 1)}k"
+}
+
+/// Keyboard shortcut rows shown in the panel and kept in sync with the README and key handler.
+pub fn shortcut_list() -> [str; 13] {
+    [
+        "Tab  Panel"
+        "Space  Pause"
+        "Up/Down  Speed"
+        "Left/Right  Rotate"
+        "H  Hold orbit"
+        "N  Next orbit"
+        "P  Prev orbit"
+        "L  Mouse lock"
+        "C  Center camera"
+        "R  Reset defaults"
+        "F  Fullscreen"
+        "G  GPU particles"
+        "Q  Quit"
+    ]
+}
+
+pub const SHORTCUT_ROW_H: f32 = 15.0
+
 priv fn slider_row<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     label_key: str,
     slider_key: str,
     label: str,
     value: f32,
+    value_text: str,
     spec: ui.kit.SliderSpec,
     theme: ui.tokens.Theme,
     label_style: ui.StyleId,
+    value_style: ui.StyleId,
     on_change: |f32| -> Msg,
 ) {
-    v.text(label_key, label, label_style)
-    ui.kit.slider(mut v, slider_key, label, value, spec, theme, on_change)
+    v.row("${label_key}_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
+        v.text(label_key, label, label_style)
+        v.text("${label_key}_val", value_text, value_style)
+    })
+    ui.kit.slider(mut v, slider_key, "${label}: ${value_text}", value, spec, theme, on_change)
 }
 
 // ── Draw ───────────────────────────────────────────────────────────────────────
@@ -397,6 +490,10 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods {}, Msg.CenterCamera)
         v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods {}, Msg.ToggleFullscreen)
         v.key(ui.KeyIn.Char { ch: 'g' }, ui.Mods {}, Msg.ToggleGpu)
+        v.key(ui.KeyIn.Space, ui.Mods {}, Msg.TogglePause)
+        v.key(ui.KeyIn.Char { ch: 'h' }, ui.Mods {}, Msg.HoldOrbit)
+        v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods {}, Msg.NextOrbit)
+        v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods {}, Msg.PrevOrbit)
         v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.Quit)
 
         // Black canvas, then the rasterized particle field (CPU image or GPU post pass).
@@ -404,11 +501,16 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
         if (!gpu || !gpu_ready) && !image.is_none() {
             v.image("stage", ui.Size { w: s.vp_w, h: s.vp_h }, image)
         }
+        let panel_open = s.show_settings
+        let panel_h = s.vp_h
         v.on_input(|move e| -> ui.Reply<Msg> {
-            if e.kind is .Move {
-                .Send(Msg.Pointer { x: e.x, y: e.y })
-            } else {
-                .Pass
+            if in_panel(panel_open, panel_h, e.x, e.y) { return .Pass }
+            match e.kind {
+                .Move => .Send(Msg.Pointer { x: e.x, y: e.y })
+                .Down { button, .. } => if button is .Left { .Send(Msg.DragStart { x: e.x, y: e.y }) } else { .Pass }
+                .Up { .. } => .Send(Msg.DragEnd)
+                .Wheel { dy, .. } => .Send(Msg.Zoom { dy })
+                _ => .Pass
             }
         })
 
@@ -430,8 +532,13 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
             })
             let label_style = v.style(ui.Style {
                 color: .Some(p.text)
-                font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+                font: ui.Font.sized(13.0, ui.FACE_REGULAR)
             })
+            let value_style = v.style(ui.Style {
+                color: .Some(p.text)
+                font: ui.Font.aligned(12.0, ui.FACE_MONO, .Right)
+            })
+            let divider_style = v.style(ui.Style { bg: .Some(p.panel_border) })
             let muted_style = v.style(ui.Style {
                 color: .Some(p.muted)
                 font: ui.Font.sized(11.0, ui.FACE_REGULAR)
@@ -465,41 +572,56 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
             v.stack("panel_layer", ui.Box { w: .Fill, h: .Fill, style: holder_style }, |mut v| {
                 v.col("panel", ui.Box { w: .Fixed { pt: PANEL_W }, h: .Fixed { pt: panel_h }, gap: 5.0, style: panel_style }, |mut v| {
                     v.text("title", "Hopalong Orbits", title_style)
+                    v.rect("title_divider", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: divider_style })
                     v.scroll("body", ui.Box { w: .Fill, h: .Fill, gap: 5.0 }, |mut v| {
                         // ── Simulation ──
                         v.text("sec_sim", "Simulation", section_style)
-                        slider_row(mut v, "speed_lbl", "speed", "Speed", sim_settings.speed / 60.0,
-                            ui.kit.SliderSpec { min: SPEED_MIN / 60.0, max: SPEED_MAX / 60.0, step: 0.25, width: slider_w }, theme, label_style,
+                        let speed_shown = sim_settings.speed / 60.0
+                        slider_row(mut v, "speed_lbl", "speed", "Speed", speed_shown, format_fixed(speed_shown, 2),
+                            ui.kit.SliderSpec { min: SPEED_MIN / 60.0, max: SPEED_MAX / 60.0, step: 0.25, width: slider_w }, theme, label_style, value_style,
                             |value| Msg.SetSpeed { value })
-                        slider_row(mut v, "rot_lbl", "rot", "Rotation Speed", (sim_settings.rotation_speed * -2000.0) / 60.0,
-                            ui.kit.SliderSpec { min: (ROTATION_MAX * -2000.0) / 60.0, max: (ROTATION_MIN * -2000.0) / 60.0, step: 1.0, width: slider_w }, theme, label_style,
+                        let rot_shown = (sim_settings.rotation_speed * -2000.0) / 60.0
+                        slider_row(mut v, "rot_lbl", "rot", "Rotation Speed", rot_shown, format_fixed(rot_shown, 0),
+                            ui.kit.SliderSpec { min: (ROTATION_MAX * -2000.0) / 60.0, max: (ROTATION_MIN * -2000.0) / 60.0, step: 1.0, width: slider_w }, theme, label_style, value_style,
                             |value| Msg.SetRotation { value })
+                        ui.kit.checkbox(mut v, "paused", "Pause Simulation (Space)",
+                            if s.sim.paused { .Checked } else { .Unchecked }, Msg.TogglePause, theme)
+                        ui.kit.checkbox(mut v, "hold_orbit", "Hold Orbit (H)",
+                            if s.sim.hold_orbit { .Checked } else { .Unchecked }, Msg.HoldOrbit, theme)
+                        v.row("orbit_nav", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }, |mut v| {
+                            v.button_box("prev_orbit", "Previous Orbit (P)", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.PrevOrbit)
+                            v.button_box("next_orbit", "Next Orbit (N)", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.NextOrbit)
+                        })
 
                         // ── Camera ──
                         v.text("sec_cam", "Camera", section_style)
-                        slider_row(mut v, "fov_lbl", "fov", "Field of View", sim_settings.camera_fov,
-                            ui.kit.SliderSpec { min: FOV_MIN, max: FOV_MAX, step: 1.0, width: slider_w }, theme, label_style,
+                        slider_row(mut v, "fov_lbl", "fov", "Field of View", sim_settings.camera_fov, format_fov(sim_settings.camera_fov),
+                            ui.kit.SliderSpec { min: FOV_MIN, max: FOV_MAX, step: 1.0, width: slider_w }, theme, label_style, value_style,
                             |value| Msg.SetFov { value })
                         ui.kit.checkbox(mut v, "mouse_locked", "Mouse Locked",
                             if sim_settings.mouse_locked { .Checked } else { .Unchecked },
                             Msg.ToggleMouseLock, theme)
-                        let is_centered = sim_settings.mouse_locked
-                            && std.f32.abs(camera_x) < 1.0
-                            && std.f32.abs(camera_y) < 1.0
+                        v.text("mouse_hint", if sim_settings.mouse_locked {
+                            "Mouse lock on: pointer is ignored. Drag or wheel works."
+                        } else {
+                            "Mouse lock off: pointer and drag steer the camera."
+                        }, muted_style)
+                        let is_centered = std.f32.abs(camera_x) < 1.0 && std.f32.abs(camera_y) < 1.0
                         ui.kit.checkbox(mut v, "center_cam", "Center Camera",
                             if is_centered { .Checked } else { .Unchecked },
-                            Msg.ToggleCenter, theme)
+                            Msg.CenterCamera, theme)
+                        v.text("camera_hint", "Drag to pan. Scroll to zoom.", muted_style)
 
                         // ── Particles ──
                         v.text("sec_particles", "Particles", section_style)
-                        slider_row(mut v, "pts_lbl", "points", "Points per Subset (thousands)", shown_points.to_f32() / 1000.0,
-                            ui.kit.SliderSpec { min: POINTS_MIN.to_f32() / 1000.0, max: POINTS_MAX.to_f32() / 1000.0, step: 1.0, width: slider_w }, theme, label_style,
+                        slider_row(mut v, "pts_lbl", "points", "Points per Subset", shown_points.to_f32() / 1000.0, format_points_k(shown_points),
+                            ui.kit.SliderSpec { min: POINTS_MIN.to_f32() / 1000.0, max: POINTS_MAX.to_f32() / 1000.0, step: 1.0, width: slider_w }, theme, label_style, value_style,
                             |value| Msg.SetPointsK { value })
-                        slider_row(mut v, "subsets_lbl", "subsets", "Subset Count", shown_subsets.to_f32(),
-                            ui.kit.SliderSpec { min: SUBSETS_MIN.to_f32(), max: SUBSETS_MAX.to_f32(), step: 1.0, width: slider_w }, theme, label_style,
+                        slider_row(mut v, "subsets_lbl", "subsets", "Subset Count", shown_subsets.to_f32(), "$shown_subsets",
+                            ui.kit.SliderSpec { min: SUBSETS_MIN.to_f32(), max: SUBSETS_MAX.to_f32(), step: 1.0, width: slider_w }, theme, label_style, value_style,
                             |value| Msg.SetSubsets { value })
-                        slider_row(mut v, "levels_lbl", "levels", "Level Count", shown_levels.to_f32(),
-                            ui.kit.SliderSpec { min: LEVELS_MIN.to_f32(), max: LEVELS_MAX.to_f32(), step: 1.0, width: slider_w }, theme, label_style,
+                        slider_row(mut v, "levels_lbl", "levels", "Level Count", shown_levels.to_f32(), "$shown_levels",
+                            ui.kit.SliderSpec { min: LEVELS_MIN.to_f32(), max: LEVELS_MAX.to_f32(), step: 1.0, width: slider_w }, theme, label_style, value_style,
                             |value| Msg.SetLevels { value })
                         v.text("total", "Total: ${format_number(total)}", muted_style)
 
@@ -516,18 +638,19 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
 
                         // ── Keyboard Shortcuts ──
                         v.text("sec_keys", "Keyboard Shortcuts", section_style)
-                        let shortcuts: [str; 8] = [
-                            "Tab  Toggle this panel",
-                            "Up / Down  Adjust speed",
-                            "Left / Right  Adjust rotation",
-                            "L  Lock mouse",
-                            "C  Centre + lock",
-                            "R  Reset defaults",
-                            "F  Toggle fullscreen",
-                            "Q  Quit",
-                        ]
-                        for i in 0..shortcuts.len() {
-                            v.text("shortcut_${i}", shortcuts[i], accent_style)
+                        ui.kit.checkbox(mut v, "show_shortcuts", "Show Shortcuts",
+                            if s.show_shortcuts { .Checked } else { .Unchecked }, Msg.ToggleShortcuts, theme)
+                        if s.show_shortcuts {
+                            let shortcuts = shortcut_list()
+                            let rows = (shortcuts.len() + 1) / 2
+                            for r in 0..rows {
+                                v.row("shortcut_row_${r}", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+                                    v.text("shortcut_l_${r}", shortcuts[r], accent_style)
+                                    let ri = r + rows
+                                    let right = if ri < shortcuts.len() { shortcuts[ri] } else { "" }
+                                    v.text("shortcut_r_${r}", right, accent_style)
+                                })
+                            }
                         }
                     })
                 })

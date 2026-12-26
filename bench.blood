@@ -52,6 +52,10 @@ priv fn make_state(seed: u64, empty: bool) -> bloody_hopalong.AppState {
         pending_subsets: 0
         pending_levels: 0
         pending_frames: 0
+        show_shortcuts: false
+        dragging: false
+        drag_x: 0.0
+        drag_y: 0.0
     }
 }
 
