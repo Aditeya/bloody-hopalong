@@ -43,3 +43,19 @@ test "system_theme probe returns a valid theme" {
         assert (t is ui.tokens.Theme.Dark) == system_is_dark()
     }
 }
+
+test "theme mode labels, indices, and cycle are stable" {
+    assert ThemeMode.label(.System) == "system"
+    assert ThemeMode.label(.Dark) == "dark"
+    assert ThemeMode.label(.Light) == "light"
+    assert ThemeMode.from_label("light") is .Some(.Light)
+    assert ThemeMode.from_label("blue") is .None
+    assert ThemeMode.index(.System) == 0 && ThemeMode.index(.Dark) == 1 && ThemeMode.index(.Light) == 2
+    assert ThemeMode.from_index(0) is .System
+    assert ThemeMode.from_index(1) is .Dark
+    assert ThemeMode.from_index(2) is .Light
+    assert ThemeMode.from_index(99) is .System
+    assert ThemeMode.next(.System) is .Dark
+    assert ThemeMode.next(.Dark) is .Light
+    assert ThemeMode.next(.Light) is .System
+}

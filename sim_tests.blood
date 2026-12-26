@@ -408,3 +408,22 @@ test "hue near one maps to red" {
     let u = hsv_to_rgba_u8(0.999, 1.0, 1.0)
     assert u[0] == 255u8 && u[1] == 0u8 && u[2] <= 13u8
 }
+
+test "set look clamps brightness, saturation, and fog and refreshes colors" {
+    let sim = HopalongSim.with_seed(64)
+    let c0 = sim.particle_sets[0].cached_color
+    sim.set_look(0.4, 1.0, 0.002)
+    assert sim.settings.brightness == 0.4 && sim.settings.saturation == 1.0 && sim.settings.fog_density == 0.002
+    let c1 = sim.particle_sets[0].cached_color
+    assert c1[0] <= c0[0] && c1[1] <= c0[1] && c1[2] <= c0[2]
+    sim.set_look(99.0, -5.0, 99.0)
+    assert sim.settings.brightness == BRIGHTNESS_MAX
+    assert sim.settings.saturation == SATURATION_MIN
+    assert sim.settings.fog_density == FOG_MAX
+    sim.set_look(std.f32.NAN, std.f32.INFINITY, std.f32.NAN)
+    assert sim.settings.brightness == BRIGHTNESS_MAX
+    assert sim.settings.saturation == SATURATION_MIN
+    assert sim.settings.fog_density == FOG_MAX
+    let u = build_uniforms(sim, 16.0 / 9.0)
+    assert u.fog_density == FOG_MAX
+}

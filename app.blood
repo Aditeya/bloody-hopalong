@@ -35,6 +35,11 @@ pub enum Msg {
     Zoom { dy: f32 }
     SetOrbitParam { which: u64, value: f32 }
     SetFormula { index: u64 }
+    SetBrightness { value: f32 }
+    SetSaturation { value: f32 }
+    SetFog { value: f32 }
+    SetThemeMode { index: u64 }
+    CycleTheme
     Capture
     CopyPreset
     PastePreset
@@ -132,6 +137,7 @@ pub struct CliOptions {
     pub steps: Option<u64> = .None
     pub dt: Option<f32> = .None
     pub preset_path: Option<str> = .None
+    pub theme_mode: Option<ThemeMode> = .None
 }
 
 priv fn parse_u64_opt(s: str) -> Option<u64> {
@@ -171,6 +177,12 @@ pub fn parse_args(args: [str]) -> CliOptions {
         } else if a == "--preset" && i + 1 < args.len() {
             opts.preset_path = .Some(args[i + 1].clone())
             i += 1
+        } else if a == "--theme" && i + 1 < args.len() {
+            match ThemeMode.from_label(args[i + 1]) {
+                .Some(m) => opts.theme_mode = .Some(m)
+                .None => {}
+            }
+            i += 1
         }
         i += 1
     }
@@ -208,6 +220,8 @@ pub struct AppState {
     pub image: ui.ImageId
     pub fps_window: FpsWindow
     pub theme: ui.tokens.Theme
+    /// Follow the system appearance or pin dark/light.
+    pub theme_mode: ThemeMode
     /// Last FPS number sent to the overlay; a change requests a scene rebuild.
     pub fps_shown: u64
     /// GPU particle prototype (`--gpu`, key G, or the Info checkbox).
@@ -257,6 +271,7 @@ pub fn AppState.with_seed(seed: u64) -> AppState {
         image: ui.ImageId.none()
         fps_window: FpsWindow {}
         theme: ui.tokens.Theme.Dark
+        theme_mode: ThemeMode.System
         fps_shown: 0
         gpu: false
         gpu_points: []
@@ -394,7 +409,10 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.SpeedDown => s.sim.settings.speed = std.f32.max(s.sim.settings.speed - 15.0, SPEED_MIN)
         Msg.RotateUp => s.sim.settings.rotation_speed = std.f32.min(s.sim.settings.rotation_speed + 0.03, ROTATION_MAX)
         Msg.RotateDown => s.sim.settings.rotation_speed = std.f32.max(s.sim.settings.rotation_speed - 0.03, ROTATION_MIN)
-        Msg.ResetDefaults => s.sim.reset_defaults()
+        Msg.ResetDefaults => {
+            s.sim.reset_defaults()
+            s.theme_mode = ThemeMode.System
+        }
         Msg.ToggleMouseLock => s.sim.settings.mouse_locked = !s.sim.settings.mouse_locked
         Msg.CenterCamera => s.sim.center_camera()
         Msg.ToggleCenter => s.sim.center_camera()
@@ -448,10 +466,45 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let cur = s.sim.orbit_params
             s.sim.apply_orbit_params(cur, OrbitFormula.from_index(index))
         }
+        Msg.SetBrightness { value } => {
+            let cur = s.sim.settings
+            s.sim.set_look(value, cur.saturation, cur.fog_density)
+        }
+        Msg.SetSaturation { value } => {
+            let cur = s.sim.settings
+            s.sim.set_look(cur.brightness, value, cur.fog_density)
+        }
+        Msg.SetFog { value } => {
+            let cur = s.sim.settings
+            s.sim.set_look(cur.brightness, cur.saturation, value)
+        }
+        Msg.SetThemeMode { index } => apply_theme_mode(mut s, ThemeMode.from_index(index))
+        Msg.CycleTheme => apply_theme_mode(mut s, s.theme_mode.next())
         Msg.Capture => s.capture_requested = true
         Msg.CopyPreset => s.preset_copy_requested = true
         Msg.PastePreset => s.preset_paste_requested = true
     }
+}
+
+/// Sets the theme mode and resolves fixed modes immediately; System resolves in the event loop.
+pub fn apply_theme_mode(mut s: AppState, mode: ThemeMode) {
+    s.theme_mode = mode
+    match mode {
+        .Dark => s.theme = ui.tokens.Theme.Dark
+        .Light => s.theme = ui.tokens.Theme.Light
+        .System => {}
+    }
+}
+
+/// One-line orbit progress text for the panel.
+pub fn orbit_status(sim: HopalongSim) -> str {
+    let total = std.num.max<u64>(sim.orbit_history.len(), 1)
+    let pos = std.num.min<u64>(sim.history_pos + 1, total)
+    if sim.paused { return "Orbit ${pos}/${total} - paused" }
+    if sim.hold_orbit { return "Orbit ${pos}/${total} - held" }
+    if sim.settings.speed <= 0.0 { return "Orbit ${pos}/${total} - speed 0" }
+    let remaining = std.f32.max(ORBIT_REGEN_INTERVAL - sim.regen_timer, 0.0)
+    "Orbit ${pos}/${total} - next in ${format_fixed(remaining, 1)}s"
 }
 
 impl ui.App<Msg> for AppState {
@@ -521,7 +574,7 @@ pub fn format_points_k(count: u64) -> str {
 }
 
 /// Keyboard shortcut rows shown in the panel and kept in sync with the README and key handler.
-pub fn shortcut_list() -> [str; 14] {
+pub fn shortcut_list() -> [str; 15] {
     [
         "Tab  Panel"
         "Space  Pause"
@@ -535,6 +588,7 @@ pub fn shortcut_list() -> [str; 14] {
         "R  Reset defaults"
         "F  Fullscreen"
         "G  GPU particles"
+        "T  Theme mode"
         "S  Screenshot"
         "Q  Quit"
     ]
@@ -597,11 +651,14 @@ priv fn draw_orbit_body(
     mut v: ui.View<Msg>,
     op: OrbitParams,
     formula: OrbitFormula,
+    sim_settings: SimSettings,
     theme: ui.tokens.Theme,
     slider_w: f32,
     label_style: ui.StyleId,
     value_style: ui.StyleId,
+    section_style: ui.StyleId,
 ) {
+    v.text("adv_orbit", "Orbit", section_style)
     v.row("formula_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
         v.text("formula_lbl", "Formula", label_style)
         v.text("formula_val", formula.label(), value_style)
@@ -623,6 +680,17 @@ priv fn draw_orbit_body(
     slider_row(mut v, "orbit_e_lbl", "orbit_e", "e", op.e, format_fixed(op.e, 2),
         ui.kit.SliderSpec { min: E_RANGE_LO, max: E_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
         |value| Msg.SetOrbitParam { which: 4, value })
+    v.text("adv_look", "Look", section_style)
+    slider_row(mut v, "bright_lbl", "brightness", "Brightness", sim_settings.brightness, format_fixed(sim_settings.brightness, 2),
+        ui.kit.SliderSpec { min: BRIGHTNESS_MIN, max: BRIGHTNESS_MAX, step: 0.05, width: slider_w }, theme, label_style, value_style,
+        |value| Msg.SetBrightness { value })
+    slider_row(mut v, "sat_lbl", "saturation", "Saturation", sim_settings.saturation, format_fixed(sim_settings.saturation, 2),
+        ui.kit.SliderSpec { min: SATURATION_MIN, max: SATURATION_MAX, step: 0.01, width: slider_w }, theme, label_style, value_style,
+        |value| Msg.SetSaturation { value })
+    let fog_shown = sim_settings.fog_density * 1000.0
+    slider_row(mut v, "fog_lbl", "fog", "Fog Density (x1000)", fog_shown, format_fixed(fog_shown, 1),
+        ui.kit.SliderSpec { min: FOG_MIN * 1000.0, max: FOG_MAX * 1000.0, step: 0.1, width: slider_w }, theme, label_style, value_style,
+        |value| Msg.SetFog { value: value / 1000.0 })
 }
 
 // ── Draw ───────────────────────────────────────────────────────────────────────
@@ -657,6 +725,7 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods {}, Msg.CenterCamera)
         v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods {}, Msg.ToggleFullscreen)
         v.key(ui.KeyIn.Char { ch: 'g' }, ui.Mods {}, Msg.ToggleGpu)
+        v.key(ui.KeyIn.Char { ch: 't' }, ui.Mods {}, Msg.CycleTheme)
         v.key(ui.KeyIn.Space, ui.Mods {}, Msg.TogglePause)
         v.key(ui.KeyIn.Char { ch: 'h' }, ui.Mods {}, Msg.HoldOrbit)
         v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods {}, Msg.NextOrbit)
@@ -760,12 +829,13 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
                             v.button_box("prev_orbit", "Previous Orbit (P)", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.PrevOrbit)
                             v.button_box("next_orbit", "Next Orbit (N)", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.NextOrbit)
                         })
+                        v.text("orbit_status", orbit_status(s.sim), muted_style)
 
-                        // ── Orbit (advanced, collapsed by default) ──
+                        // ── Advanced: orbit parameters and look (collapsed by default) ──
                         let orbit_params_shown = s.sim.orbit_params
                         let orbit_formula_shown = s.sim.formula
-                        ui.kit.accordion(mut v, "orbit_box", "Orbit Parameters (Advanced)", s.show_orbit, theme, Msg.ToggleOrbit, |mut v| {
-                            draw_orbit_body(mut v, orbit_params_shown, orbit_formula_shown, theme, slider_w, label_style, value_style)
+                        ui.kit.accordion(mut v, "orbit_box", "Advanced Settings", s.show_orbit, theme, Msg.ToggleOrbit, |mut v| {
+                            draw_orbit_body(mut v, orbit_params_shown, orbit_formula_shown, sim_settings, theme, slider_w, label_style, value_style, section_style)
                         })
 
                         // ── Camera ──
@@ -799,6 +869,15 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
                             ui.kit.SliderSpec { min: LEVELS_MIN.to_f32(), max: LEVELS_MAX.to_f32(), step: 1.0, width: slider_w }, theme, label_style, value_style,
                             |value| Msg.SetLevels { value })
                         v.text("total", "Total: ${format_number(total)}", muted_style)
+
+                        // ── Appearance ──
+                        v.text("sec_appearance", "Appearance", section_style)
+                        v.row("theme_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
+                            v.text("theme_lbl", "Theme", label_style)
+                            v.text("theme_val", s.theme_mode.label(), value_style)
+                        })
+                        ui.kit.segments(mut v, "theme_mode", ["System", "Dark", "Light"], s.theme_mode.index(), slider_w, theme,
+                            |index| Msg.SetThemeMode { index })
 
                         // ── Info ──
                         v.text("sec_info", "Info", section_style)
@@ -863,8 +942,12 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
 // ── Event loop ─────────────────────────────────────────────────────────────────
 
 pub fn run(opts: CliOptions) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemeProbe, std.tasks.Tasks, GpuParticles, std.sys.Stdio, std.sys.Fs } {
-    let first_theme = system_theme()
-    let dark = first_theme is ui.tokens.Theme.Dark
+    let initial_mode: ThemeMode = if opts.theme_mode is .Some(m) { m } else { ThemeMode.System }
+    let first_theme = match initial_mode {
+        .Dark => ui.tokens.Theme.Dark
+        .Light => ui.tokens.Theme.Light
+        .System => system_theme()
+    }
     let sh = ui.Window.open(1280.0, 720.0, "Hopalong Orbits Visualizer", first_theme, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2u8 }
     defer sh.close()
@@ -877,6 +960,7 @@ pub fn run(opts: CliOptions) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemePr
     }
     let state = AppState.with_seed(seed)
     state.theme = first_theme
+    state.theme_mode = initial_mode
     let start_gpu = if opts.force_cpu { false } else { opts.force_gpu || gpu_available() }
     state.gpu = start_gpu
     if opts.preset_path is .Some(path) {
@@ -886,6 +970,13 @@ pub fn run(opts: CliOptions) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemePr
         } else {
             state.status = "Preset load failed"
         }
+    }
+    // An explicit --theme flag wins over the preset.
+    if opts.theme_mode is .Some(m) {
+        apply_theme_mode(mut state, m)
+    }
+    if state.theme_mode is .System {
+        state.theme = system_theme()
     }
     let _ = sh.set_theme(state.theme)
     if state.gpu {
@@ -910,13 +1001,21 @@ pub fn run(opts: CliOptions) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemePr
             sh.poll_inputs(wait_ms, mut into, mut scene, mut state, text)
         }
         if open {
-            // Follow the desktop appearance; a probe every 30 frames keeps the switch prompt.
+            // Follow the desktop appearance in System mode; fixed modes apply immediately.
             frames += 1
-            if frames % 30 == 0 {
-                let now_dark = system_is_dark()
-                if now_dark != dark {
-                    dark = now_dark
-                    state.theme = if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+            if state.theme_mode is .System {
+                if frames % 30 == 0 {
+                    let sys = system_theme()
+                    if (sys is ui.tokens.Theme.Dark) != (state.theme is ui.tokens.Theme.Dark) {
+                        state.theme = sys
+                        let _ = sh.set_theme(state.theme)
+                        scene.invalidate()
+                    }
+                }
+            } else {
+                let want_dark = state.theme_mode is .Dark
+                if want_dark != (state.theme is ui.tokens.Theme.Dark) {
+                    state.theme = if want_dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
                     let _ = sh.set_theme(state.theme)
                     scene.invalidate()
                 }
@@ -971,6 +1070,9 @@ pub fn run(opts: CliOptions) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemePr
                     .Some(clip) => match Preset.from_text(clip) {
                         .Some(p) => {
                             apply_preset(mut state, p)
+                            if state.theme_mode is .System {
+                                state.theme = system_theme()
+                            }
                             let _ = sh.set_theme(state.theme)
                         }
                         .None => state.status = "Invalid preset"
