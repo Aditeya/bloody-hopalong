@@ -1344,3 +1344,75 @@ test "app version matches the package manifest" {
         assert std.text.contains(manifest, "version: \"${APP_VERSION}\"")
     }
 }
+
+test "gpu frame matches cpu frame for a fixed seeded scene" {
+    provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if !gpu_available() { return }
+        let gsh = ui.Window.open(640.0, 360.0, "hopalong-gpu-parity", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        defer gsh.close()
+        assert gsh.is_open()
+        let scene = ui.Scene.open<Msg>(64, 640.0, 360.0)
+        let st = AppState.with_seed(101)
+        st.gpu = true
+        st.show_settings = false
+        st.show_fps = false
+        st.sim.settings.speed = 0.0
+        st.sim.settings.rotation_speed = 0.0
+        st.sim.full_rebuild()
+        // CPU reference frame for the same frozen simulation state.
+        let cpu = Rasterizer.new()
+        cpu.render(st.sim, build_uniforms(st.sim, 640.0 / 360.0), 640, 360)
+        let text = ui.OutlineText { advance: 8.0 }
+        let _ = gpu_upload_sprite(st.raster.sprite)
+        let _ = GpuParticles.prewarm()
+        let _ = GpuParticles.attach(gsh.host_handle(), 1i32)
+        defer { let _ = GpuParticles.attach(gsh.host_handle(), 0i32) }
+        step_frame(mut st, 0.0, 640.0, 360.0, mut gsh)
+        scene.invalidate()
+        let k1 = scene.step(st, mut gsh, text)
+        let _ = gsh.present_offscreen(mut scene, k1, scene.wants_frame())
+        step_frame(mut st, 0.0, 640.0, 360.0, mut gsh)
+        scene.invalidate()
+        let k2 = scene.step(st, mut gsh, text)
+        let _ = gsh.present_offscreen(mut scene, k2, scene.wants_frame())
+        let px: buf<u8> = std.buf.filled<u8>(640 * 360 * 4, 0u8)
+        let got = {
+            let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, 640 * 360 * 4)
+            gsh.read_pixels(mut dst)
+        }
+        assert got == 640 * 360 * 4
+        let diff_sum: u64 = 0
+        let cpu_lit: u64 = 0
+        let gpu_lit: u64 = 0
+        let both_lit: u64 = 0
+        let npix = 640u64 * 360u64
+        for i in 0..npix {
+            let o = i * 4
+            let cr = cpu.pixels[o]
+            let cg = cpu.pixels[o + 1]
+            let cb = cpu.pixels[o + 2]
+            let gr = px[o + 2]
+            let gg = px[o + 1]
+            let gb = px[o]
+            let dr = if cr > gr { cr - gr } else { gr - cr }
+            let dg = if cg > gg { cg - gg } else { gg - cg }
+            let db = if cb > gb { cb - gb } else { gb - cb }
+            diff_sum += dr.to_u64() + dg.to_u64() + db.to_u64()
+            let c_on = cr > 16u8 || cg > 16u8 || cb > 16u8
+            let g_on = gr > 16u8 || gg > 16u8 || gb > 16u8
+            if c_on { cpu_lit += 1 }
+            if g_on { gpu_lit += 1 }
+            if c_on && g_on { both_lit += 1 }
+        }
+        let mean = diff_sum.to_f64() / (npix.to_f64() * 3.0)
+        let c_lit_ratio = cpu_lit.to_f64() / npix.to_f64()
+        let g_lit_ratio = gpu_lit.to_f64() / npix.to_f64()
+        let overlap = both_lit.to_f64() / std.num.max<u64>(cpu_lit, 1u64).to_f64()
+        // Point primitives and CPU kernel splats use different sampling, so allow a mean channel
+        // difference under 18 levels (7%) and require most CPU-lit pixels to be lit on the GPU too.
+        assert mean < 18.0
+        assert c_lit_ratio > 0.05 && g_lit_ratio > 0.05
+        assert overlap > 0.6
+        assert cpu_lit > npix / 20u64 && gpu_lit > npix / 20u64
+    }
+}
