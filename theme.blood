@@ -76,6 +76,6 @@ pub fn Palette.light() -> Palette {
         reset: ui.Color.from_rgb(0xb48c14u32, 1.0)
         quit: ui.Color.from_rgb(0xa03232u32, 1.0)
         fps_green: ui.Color.from_rgb(0x28a03cu32, 1.0)
-        fps_bg: ui.Color.from_rgb(0xffffffe0u32, 0.9)
+        fps_bg: ui.Color.from_rgb(0xffffffu32, 0.9)
     }
 }

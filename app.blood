@@ -68,6 +68,15 @@ pub struct AppState {
     pub gpu_cfg_ok: bool
     pub gpu_cfg_sets: u64
     pub gpu_cfg_pps: u64
+    /// True once the GPU path has configured its buffers and draws the frame.
+    pub gpu_ready: bool
+    /// Set when the GPU/CPU display choice changes and the scene needs a rebuild.
+    pub gpu_dirty: bool
+    /// Pending slider values; applied after a short idle so a drag rebuilds once.
+    pub pending_points: u64
+    pub pending_subsets: u64
+    pub pending_levels: u64
+    pub pending_frames: u64
 }
 
 pub fn AppState.new() -> AppState needs { std.sys.Clock } {
@@ -89,6 +98,12 @@ pub fn AppState.new() -> AppState needs { std.sys.Clock } {
         gpu_cfg_ok: false
         gpu_cfg_sets: 0
         gpu_cfg_pps: 0
+        gpu_ready: false
+        gpu_dirty: false
+        pending_points: 0
+        pending_subsets: 0
+        pending_levels: 0
+        pending_frames: 0
     }
 }
 
@@ -100,10 +115,15 @@ pub fn step_frame(mut s: AppState, dt: f32, vp_w: f32, vp_h: f32, mut sh: ui.Win
     }
     if dt > 0.0 { s.fps_window.push(dt) }
     s.sim.update(dt)
+    tick_pending(mut s)
     if s.gpu {
         // GPU particles: the Metal post pass draws them; the CPU rasterizer stays idle.
-        gpu_send_frame(mut s)
-        return
+        let rc = gpu_send_frame(mut s)
+        if apply_gpu_status(mut s, rc) { return }
+        // GPU is waiting for its device or failed: render the CPU frame instead.
+    } else if s.gpu_ready {
+        s.gpu_ready = false
+        s.gpu_dirty = true
     }
     let uniforms = build_uniforms(s.sim, s.vp_w / s.vp_h)
     // Render at the device pixel size so the 1:1 image stays sharp on Retina displays.
@@ -118,6 +138,48 @@ pub fn step_frame(mut s: AppState, dt: f32, vp_w: f32, vp_h: f32, mut sh: ui.Win
     s.image = sh.replace_image(s.image, s.raster.pixels.view_of(), s.raster.w, s.raster.h)
 }
 
+/// Counts down the slider debounce and applies pending count changes when it reaches zero.
+pub fn tick_pending(mut s: AppState) {
+    if s.pending_frames == 0 { return }
+    s.pending_frames -= 1
+    if s.pending_frames > 0 { return }
+    if s.pending_levels > 0 {
+        let n = s.pending_levels
+        s.pending_levels = 0
+        s.sim.update_level_count(n)
+    }
+    if s.pending_points > 0 || s.pending_subsets > 0 {
+        let pts = if s.pending_points > 0 { s.pending_points } else { s.sim.settings.points_per_subset }
+        let subs = if s.pending_subsets > 0 { s.pending_subsets } else { s.sim.settings.subset_count }
+        s.pending_points = 0
+        s.pending_subsets = 0
+        s.sim.resize_orbit(subs, pts)
+    }
+}
+
+/// Applies a `gpu_send_frame` status: 1 = GPU drew this frame, 2 = device not ready yet
+/// (draw the CPU frame now), anything else = disable GPU mode and fall back to the CPU path.
+pub fn apply_gpu_status(mut s: AppState, rc: i32) -> bool {
+    if rc == 1 {
+        if !s.gpu_ready {
+            s.gpu_ready = true
+            s.gpu_dirty = true
+        }
+        return true
+    }
+    if rc == 2 {
+        if s.gpu_ready {
+            s.gpu_ready = false
+            s.gpu_dirty = true
+        }
+        return false
+    }
+    s.gpu = false
+    s.gpu_ready = false
+    s.gpu_dirty = true
+    false
+}
+
 // ── Update ─────────────────────────────────────────────────────────────────────
 
 pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
@@ -127,10 +189,10 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.sim.mouse_y = y - s.vp_h * 0.5
         }
         Msg.ToggleSettings => s.show_settings = !s.show_settings
-        Msg.SpeedUp => s.sim.settings.speed += 15.0
-        Msg.SpeedDown => s.sim.settings.speed = std.f32.max(s.sim.settings.speed - 15.0, 0.0)
-        Msg.RotateUp => s.sim.settings.rotation_speed += 0.03
-        Msg.RotateDown => s.sim.settings.rotation_speed -= 0.03
+        Msg.SpeedUp => s.sim.settings.speed = std.f32.min(s.sim.settings.speed + 15.0, SPEED_MAX)
+        Msg.SpeedDown => s.sim.settings.speed = std.f32.max(s.sim.settings.speed - 15.0, SPEED_MIN)
+        Msg.RotateUp => s.sim.settings.rotation_speed = std.f32.min(s.sim.settings.rotation_speed + 0.03, ROTATION_MAX)
+        Msg.RotateDown => s.sim.settings.rotation_speed = std.f32.max(s.sim.settings.rotation_speed - 0.03, ROTATION_MIN)
         Msg.ResetDefaults => s.sim.reset_defaults()
         Msg.ToggleMouseLock => s.sim.settings.mouse_locked = !s.sim.settings.mouse_locked
         Msg.CenterCamera => s.sim.center_camera()
@@ -152,29 +214,26 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.ToggleFps => s.show_fps = !s.show_fps
         Msg.ToggleGpu => s.gpu = !s.gpu
         Msg.Quit => cmds.quit()
-        Msg.SetSpeed { value } => s.sim.settings.speed = std.f32.clamp(value * 60.0, 0.0, 3000.0)
-        Msg.SetRotation { value } => s.sim.settings.rotation_speed = (value * 60.0) / -2000.0
-        Msg.SetFov { value } => s.sim.settings.camera_fov = std.f32.clamp(value, 10.0, 120.0)
+        Msg.SetSpeed { value } => s.sim.settings.speed = std.f32.clamp(value * 60.0, SPEED_MIN, SPEED_MAX)
+        Msg.SetRotation { value } => {
+            let display = std.f32.clamp(value, -100.0, 100.0)
+            s.sim.settings.rotation_speed = (display * 60.0) / -2000.0
+        }
+        Msg.SetFov { value } => s.sim.settings.camera_fov = std.f32.clamp(value, FOV_MIN, FOV_MAX)
         Msg.SetPointsK { value } => {
-            let n = std.f32.round(value * 1000.0).to_u64()
-            if n >= 1 && n != s.sim.settings.points_per_subset {
-                s.sim.settings.points_per_subset = n
-                s.sim.full_rebuild()
-            }
+            let raw = std.f32.round(value * 1000.0).to_u64()
+            s.pending_points = std.num.min<u64>(std.num.max<u64>(raw, POINTS_MIN), POINTS_MAX)
+            s.pending_frames = 8
         }
         Msg.SetSubsets { value } => {
-            let n = std.f32.round(value).to_u64()
-            if n >= 1 && n != s.sim.settings.subset_count {
-                s.sim.settings.subset_count = n
-                s.sim.full_rebuild()
-            }
+            let raw = std.f32.round(value).to_u64()
+            s.pending_subsets = std.num.min<u64>(std.num.max<u64>(raw, SUBSETS_MIN), SUBSETS_MAX)
+            s.pending_frames = 8
         }
         Msg.SetLevels { value } => {
-            let n = std.f32.round(value).to_u64()
-            if n >= 1 && n != s.sim.settings.level_count {
-                s.sim.settings.level_count = n
-                s.sim.full_rebuild()
-            }
+            let raw = std.f32.round(value).to_u64()
+            s.pending_levels = std.num.min<u64>(std.num.max<u64>(raw, LEVELS_MIN), LEVELS_MAX)
+            s.pending_frames = 8
         }
     }
 }
@@ -231,9 +290,13 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
     let sim_settings = s.sim.settings
     let camera_x = s.sim.camera_x
     let camera_y = s.sim.camera_y
-    let total = s.sim.total_particles()
+    let shown_points = if s.pending_points > 0 { s.pending_points } else { sim_settings.points_per_subset }
+    let shown_subsets = if s.pending_subsets > 0 { s.pending_subsets } else { sim_settings.subset_count }
+    let shown_levels = if s.pending_levels > 0 { s.pending_levels } else { sim_settings.level_count }
+    let total = shown_points * shown_subsets * shown_levels
     let image = s.image
     let gpu = s.gpu
+    let gpu_ready = s.gpu_ready
 
     v.stack("root", ui.Box { w: .Fill, h: .Fill }, |mut v| {
         // Keyboard shortcuts.
@@ -251,7 +314,7 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
 
         // Black canvas, then the rasterized particle field (CPU image or GPU post pass).
         v.rect("bg", ui.Box { style: bg_style, w: .Fill, h: .Fill })
-        if !gpu && !image.is_none() {
+        if (!gpu || !gpu_ready) && !image.is_none() {
             v.image("stage", ui.Size { w: s.vp_w, h: s.vp_h }, image)
         }
         v.on_input(|move e| -> ui.Reply<Msg> {
@@ -319,16 +382,16 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
                         // ── Simulation ──
                         v.text("sec_sim", "Simulation", section_style)
                         slider_row(mut v, "speed_lbl", "speed", "Speed", sim_settings.speed / 60.0,
-                            ui.kit.SliderSpec { min: 0.0, max: 50.0, step: 0.25, width: slider_w }, theme, label_style,
+                            ui.kit.SliderSpec { min: SPEED_MIN / 60.0, max: SPEED_MAX / 60.0, step: 0.25, width: slider_w }, theme, label_style,
                             |value| Msg.SetSpeed { value })
                         slider_row(mut v, "rot_lbl", "rot", "Rotation Speed", (sim_settings.rotation_speed * -2000.0) / 60.0,
-                            ui.kit.SliderSpec { min: -100.0, max: 100.0, step: 1.0, width: slider_w }, theme, label_style,
+                            ui.kit.SliderSpec { min: (ROTATION_MAX * -2000.0) / 60.0, max: (ROTATION_MIN * -2000.0) / 60.0, step: 1.0, width: slider_w }, theme, label_style,
                             |value| Msg.SetRotation { value })
 
                         // ── Camera ──
                         v.text("sec_cam", "Camera", section_style)
                         slider_row(mut v, "fov_lbl", "fov", "Field of View", sim_settings.camera_fov,
-                            ui.kit.SliderSpec { min: 10.0, max: 120.0, step: 1.0, width: slider_w }, theme, label_style,
+                            ui.kit.SliderSpec { min: FOV_MIN, max: FOV_MAX, step: 1.0, width: slider_w }, theme, label_style,
                             |value| Msg.SetFov { value })
                         ui.kit.checkbox(mut v, "mouse_locked", "Mouse Locked",
                             if sim_settings.mouse_locked { .Checked } else { .Unchecked },
@@ -342,14 +405,14 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
 
                         // ── Particles ──
                         v.text("sec_particles", "Particles", section_style)
-                        slider_row(mut v, "pts_lbl", "points", "Points per Subset (thousands)", sim_settings.points_per_subset.to_f32() / 1000.0,
-                            ui.kit.SliderSpec { min: 1.0, max: 50.0, step: 1.0, width: slider_w }, theme, label_style,
+                        slider_row(mut v, "pts_lbl", "points", "Points per Subset (thousands)", shown_points.to_f32() / 1000.0,
+                            ui.kit.SliderSpec { min: POINTS_MIN.to_f32() / 1000.0, max: POINTS_MAX.to_f32() / 1000.0, step: 1.0, width: slider_w }, theme, label_style,
                             |value| Msg.SetPointsK { value })
-                        slider_row(mut v, "subsets_lbl", "subsets", "Subset Count", sim_settings.subset_count.to_f32(),
-                            ui.kit.SliderSpec { min: 1.0, max: 10.0, step: 1.0, width: slider_w }, theme, label_style,
+                        slider_row(mut v, "subsets_lbl", "subsets", "Subset Count", shown_subsets.to_f32(),
+                            ui.kit.SliderSpec { min: SUBSETS_MIN.to_f32(), max: SUBSETS_MAX.to_f32(), step: 1.0, width: slider_w }, theme, label_style,
                             |value| Msg.SetSubsets { value })
-                        slider_row(mut v, "levels_lbl", "levels", "Level Count", sim_settings.level_count.to_f32(),
-                            ui.kit.SliderSpec { min: 1.0, max: 10.0, step: 1.0, width: slider_w }, theme, label_style,
+                        slider_row(mut v, "levels_lbl", "levels", "Level Count", shown_levels.to_f32(),
+                            ui.kit.SliderSpec { min: LEVELS_MIN.to_f32(), max: LEVELS_MAX.to_f32(), step: 1.0, width: slider_w }, theme, label_style,
                             |value| Msg.SetLevels { value })
                         v.text("total", "Total: ${format_number(total)}", muted_style)
 
@@ -449,17 +512,28 @@ pub fn run(start_gpu: bool) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemePro
             if state.gpu != gpu_attached {
                 if state.gpu {
                     if !gpu_sprite_sent {
-                        let _ = gpu_upload_sprite(state.raster.sprite)
-                        gpu_sprite_sent = true
+                        if gpu_upload_sprite(state.raster.sprite) != 0 {
+                            gpu_sprite_sent = true
+                        }
                     }
-                    let _ = GpuParticles.attach(sh.host_handle(), 1i32)
+                    if GpuParticles.attach(sh.host_handle(), 1i32) != 0 {
+                        gpu_attached = true
+                    } else {
+                        state.gpu = false
+                        state.gpu_ready = false
+                    }
                 } else {
                     let _ = GpuParticles.attach(sh.host_handle(), 0i32)
+                    gpu_attached = false
+                    state.gpu_ready = false
                 }
-                gpu_attached = state.gpu
-                scene.invalidate()
+                state.gpu_dirty = true
             }
             step_frame(mut state, dt, vp.w, vp.h, mut sh)
+            if state.gpu_dirty {
+                state.gpu_dirty = false
+                scene.invalidate()
+            }
             if state.show_fps {
                 let shown = std.f32.round(state.fps_window.fps()).to_u64()
                 if shown != state.fps_shown {

@@ -28,3 +28,10 @@ test "system theme probe maps dark to Dark and light to Light" {
     assert ui.linear_to_srgb_u8(Palette.for_theme(ui.tokens.Theme.Light).title.r) == ui.linear_to_srgb_u8(light.title.r)
     assert ui.linear_to_srgb_u8(Palette.for_theme(ui.tokens.Theme.Dark).title.r) == ui.linear_to_srgb_u8(dark.title.r)
 }
+
+test "light FPS pill background is white, not yellow" {
+    let p = Palette.for_theme(ui.tokens.Theme.Light)
+    assert ui.linear_to_srgb_u8(p.fps_bg.r) == 255u8
+    assert ui.linear_to_srgb_u8(p.fps_bg.g) == 255u8
+    assert ui.linear_to_srgb_u8(p.fps_bg.b) == 255u8
+}

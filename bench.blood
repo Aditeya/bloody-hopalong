@@ -46,6 +46,12 @@ priv fn make_state(seed: u64, empty: bool) -> bloody_hopalong.AppState {
         gpu_cfg_ok: false
         gpu_cfg_sets: 0
         gpu_cfg_pps: 0
+        gpu_ready: false
+        gpu_dirty: false
+        pending_points: 0
+        pending_subsets: 0
+        pending_levels: 0
+        pending_frames: 0
     }
 }
 

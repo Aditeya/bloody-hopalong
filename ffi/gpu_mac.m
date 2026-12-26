@@ -94,20 +94,20 @@ static const char *kShader =
     "    if (u.fps.x > 0.0 && pt.x > u.fps.x && pt.y > 9.5 && pt.y < 36.5) discard_fragment();\n"
     "    float4 tex_color = sprite.sample(samp, in.uv);\n"
     "    if (tex_color.a < 0.2) discard_fragment();\n"
-    "    return tex_color * in.color * in.fog * 1.5;\n"
+    "    return float4(tex_color.rgb * tex_color.a * in.color.rgb * in.fog * 1.5, 1.0);\n"
     "}\n"
     "";
 
 typedef struct {
     pthread_mutex_t mu;
     id<MTLDevice> device;
-    int armed;
     int enabled;
     id<MTLTexture> sprite_tex;
     id<MTLSamplerState> sampler;
     id<MTLRenderPipelineState> pipeline;
     id<MTLBuffer> orbit;      // persistent float2 buffer, cfg_sets * cfg_pps points
     id<MTLBuffer> meta;       // per-frame metadata copy
+    dispatch_group_t orbit_group; // completion group of frames that read `orbit`
     uint32_t cfg_sets;
     uint32_t cfg_pps;
     uint32_t total_particles;
@@ -161,7 +161,7 @@ static void hopalong_post_pass(void *ctx, void *mtl_device, void *mtl_cmd_buf,
         MTLRenderPipelineColorAttachmentDescriptor *ca = pd.colorAttachments[0];
         ca.pixelFormat = target.pixelFormat;
         ca.blendingEnabled = YES;
-        ca.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+        ca.sourceRGBBlendFactor = MTLBlendFactorOne;
         ca.destinationRGBBlendFactor = MTLBlendFactorOne;
         ca.rgbBlendOperation = MTLBlendOperationAdd;
         ca.sourceAlphaBlendFactor = MTLBlendFactorOne;
@@ -188,15 +188,21 @@ static void hopalong_post_pass(void *ctx, void *mtl_device, void *mtl_cmd_buf,
         [enc setFragmentSamplerState:g.sampler atIndex:0];
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:g.total_particles];
         [enc endEncoding];
+        if (!g.orbit_group) { g.orbit_group = dispatch_group_create(); }
+        if (g.orbit_group) {
+            dispatch_group_t grp = g.orbit_group;
+            dispatch_group_enter(grp);
+            [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull done) {
+                (void)done;
+                dispatch_group_leave(grp);
+            }];
+        }
     }
     pthread_mutex_unlock(&g.mu);
 }
 
 int32_t hopalong_gpu_attach(uint64_t host, int32_t on) {
     if (host == 0u) return 0;
-    pthread_mutex_lock(&g.mu);
-    g.armed = on != 0;
-    pthread_mutex_unlock(&g.mu);
     blood_mac_set_post_pass(host, on != 0 ? hopalong_post_pass : NULL, NULL);
     return 1;
 }
@@ -205,23 +211,27 @@ int32_t hopalong_gpu_set_sprite(const uint8_t *rgba, uint64_t len, uint64_t w, u
     if (!rgba || w == 0u || h == 0u || len < w * h * 4u) return 0;
     pthread_mutex_lock(&g.mu);
     free(g.sprite_rgba);
+    g.sprite_rgba = NULL;
+    g.sprite_tex = nil;
+    g.sprite_w = 0;
+    g.sprite_h = 0;
     size_t n = (size_t)(w * h * 4u);
-    g.sprite_rgba = (uint8_t *)malloc(n);
-    if (g.sprite_rgba) {
-        memcpy(g.sprite_rgba, rgba, n);
+    uint8_t *buf = (uint8_t *)malloc(n);
+    if (buf) {
+        memcpy(buf, rgba, n);
+        g.sprite_rgba = buf;
         g.sprite_w = (uint32_t)w;
         g.sprite_h = (uint32_t)h;
-        g.sprite_tex = nil;
     }
     pthread_mutex_unlock(&g.mu);
-    return g.sprite_rgba ? 1 : 0;
+    return buf ? 1 : 0;
 }
 
 int32_t hopalong_gpu_configure(uint64_t sets, uint64_t points_per_subset) {
     if (sets == 0u || points_per_subset == 0u || sets > 4096u || points_per_subset > 1000000u) return 0;
     pthread_mutex_lock(&g.mu);
     id<MTLDevice> device = g.device;
-    if (!device) { pthread_mutex_unlock(&g.mu); return 0; }
+    if (!device) { pthread_mutex_unlock(&g.mu); return 2; }
     if (g.orbit && g.cfg_sets == (uint32_t)sets && g.cfg_pps == (uint32_t)points_per_subset) {
         pthread_mutex_unlock(&g.mu);
         return 1;
@@ -244,6 +254,8 @@ int32_t hopalong_gpu_set_points(uint64_t set_index, const float *points, uint64_
         pthread_mutex_unlock(&g.mu);
         return 0;
     }
+    // Wait for frames that still read this buffer before the copy (set updates are rare).
+    if (g.orbit_group) { dispatch_group_wait(g.orbit_group, DISPATCH_TIME_FOREVER); }
     uint8_t *dst = (uint8_t *)g.orbit.contents + set_index * (size_t)g.cfg_pps * 8u;
     memcpy(dst, points, (size_t)g.cfg_pps * 8u);
     pthread_mutex_unlock(&g.mu);
@@ -256,16 +268,27 @@ int32_t hopalong_gpu_frame(const float *meta, uint64_t meta_len,
                            float sprite_size, float fog_density,
                            float block_x, float block_fps_x, int32_t enabled) {
     pthread_mutex_lock(&g.mu);
-    g.enabled = enabled != 0;
-    if (!g.enabled) { pthread_mutex_unlock(&g.mu); return 1; }
+    g.enabled = 0;
+    if (enabled == 0) { pthread_mutex_unlock(&g.mu); return 1; }
     if (!view_proj || vp_len < 16u || !camera || cam_len < 3u || !meta || meta_len < 8u) {
         pthread_mutex_unlock(&g.mu);
         return 0;
     }
     size_t meta_sets = (size_t)(meta_len / 8u);
-    if (meta_sets == 0u) { pthread_mutex_unlock(&g.mu); return 0; }
     id<MTLDevice> device = g.device;
-    if (!device) { pthread_mutex_unlock(&g.mu); return 0; }
+    if (!device || !g.orbit || meta_sets == 0u || meta_sets != (size_t)g.cfg_sets) {
+        pthread_mutex_unlock(&g.mu);
+        return 0;
+    }
+    size_t total_points = (size_t)g.cfg_sets * (size_t)g.cfg_pps;
+    for (size_t i = 0; i < meta_sets; i++) {
+        const float *m = meta + i * 8u;
+        size_t off = (size_t)(m[3] + 0.5f);
+        if (off > total_points || total_points - off < (size_t)g.cfg_pps) {
+            pthread_mutex_unlock(&g.mu);
+            return 0;
+        }
+    }
     size_t meta_bytes = meta_sets * sizeof(HopMeta);
     id<MTLBuffer> mb = [device newBufferWithLength:meta_bytes options:MTLResourceStorageModeShared];
     if (!mb) { pthread_mutex_unlock(&g.mu); return 0; }
@@ -283,7 +306,8 @@ int32_t hopalong_gpu_frame(const float *meta, uint64_t meta_len,
     }
     g.meta = mb;
     float pps = (float)g.cfg_pps;
-    if (g.orbit) { g.total_particles = (uint32_t)meta_sets * g.cfg_pps; }
+    g.total_particles = (uint32_t)((size_t)g.cfg_sets * (size_t)g.cfg_pps);
+    g.enabled = 1;
     for (int i = 0; i < 16; i++) {
         g.u.view_proj[i] = view_proj[i];
     }
