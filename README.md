@@ -12,14 +12,17 @@ A real-time Barry Martin Hopalong orbit visualizer written in Blood. It is a rem
 - It replicates the orbit across depth levels and color subsets. The default configuration has 7 levels and 7 subsets, with 4000 points for each set (196,000 particles).
 - It moves all particle sets toward the camera. A set that passes the camera goes back to the far end of the tunnel.
 - It generates a new orbit each 3 seconds. Each set accepts the new orbit data when it next goes past the camera.
-- It draws the settings panel, the FPS overlay, and the keyboard shortcuts.
+- You can edit orbit parameters `a` through `e` and select the formula variant in the panel.
+- You can pause the simulation, hold the current orbit, and move to the previous or next orbit.
+- You can save a clean PNG screenshot and share presets through the clipboard or the `--preset` CLI option.
+- It draws the settings panel, slider value readouts, the FPS overlay, and a compact two-column shortcut list.
 - It follows the system desktop appearance. The settings panel uses a dark palette in dark mode and a light palette in light mode.
 
 ## Requirements
 
 - Blood 0.0.19 (`blood`)
 - Clang 16 or newer
-- macOS 15 or newer on arm64, Linux x86-64-v3, or Linux arm64
+- macOS 15 or newer on arm64 (Metal GPU path), Linux x86-64-v3 or arm64 (CPU path), or Windows x86-64 (CPU path)
 
 ## Build and run
 
@@ -31,19 +34,32 @@ blood build
 
 `blood build` writes the executable `bloody_hopalong` in the package directory.
 
-The benchmark prints the frame time for each stage:
+On macOS with a Metal device, the application starts in GPU mode and uses the CPU path as an automatic fallback. On other targets, the application starts in CPU mode. Use `--cpu` to force CPU mode, or `--gpu` to request GPU mode.
 
 ```sh
-./bloody_hopalong --bench
-```
-
-The GPU particle prototype (macOS Metal) starts with `--gpu`. You can also press `G` or use the GPU Particles check box in the Info section:
-
-```sh
+./bloody_hopalong --cpu
 ./bloody_hopalong --gpu
 ```
 
-![GPU particle prototype](assets/gpu-prototype.jpg)
+### Command-line options
+
+| Option | Effect |
+|--------|--------|
+| `--gpu` | Request GPU particle rendering |
+| `--cpu` | Force CPU particle rendering |
+| `--seed N` | Set the simulation seed for a reproducible orbit |
+| `--steps N` | Run N frames, then exit |
+| `--dt F` | Use the fixed frame step F seconds (clamped to 1/60..1/20) |
+| `--preset PATH` | Load a preset text file before the first frame |
+| `--bench` | Run the benchmark and print percentiles and sweeps |
+
+At startup, the application prints the active seed, formula, orbit parameters, and GPU mode to stderr.
+
+Two runs with the same seed, step count, and fixed step produce identical pixels:
+
+```sh
+./bloody_hopalong --cpu --seed 42 --steps 5 --dt 0.016 --headless-render out.png
+```
 
 The Mac host also accepts offscreen render flags:
 
@@ -54,75 +70,147 @@ BLOOD_UI_HEADLESS_SCRIPT=1 ./bloody_hopalong --headless-render out.png
 
 The second command runs the host script: one pointer move, the Tab, Right, Down, and fullscreen keys, then frame ticks until it quits.
 
+### Presets
+
+The panel has `Copy Preset` and `Paste Preset` buttons. The clipboard text has a version header and one `key=value` pair for each line:
+
+```text
+hopalong-preset v1
+speed=480
+rotation=0.3
+fov=60
+points=4000
+subsets=7
+levels=7
+mouse_locked=1
+a=1.25
+b=0.85
+c=10.5
+d=4.2
+e=5.1
+formula=sqrt
+theme=dark
+gpu=1
+```
+
+`formula` is `sqrt`, `root4`, or `log`. `theme` is `dark` or `light`. Boolean fields accept `0`, `1`, `true`, or `false`. Import rejects a bad header, syntax errors, non-finite numbers, and invalid enum text. Import clamps all numeric values to their valid ranges, and missing keys keep their default values. Use the file with `--preset my.preset`.
+
+### Screenshots
+
+Press `S` or click `Screenshot (S)`. The application writes `hopalong.png` and shows the result in the panel.
+
+- CPU mode encodes the clean rasterizer frame directly. The PNG has no panel, cursor, or FPS overlay.
+- GPU mode hides the panel and FPS overlay for one frame, presents it, and calls `Window.screenshot`. The host includes the window content in the PNG.
+
 ## Controls
 
 | Key | Action |
 |-----|--------|
 | Tab | Show or hide the settings panel |
+| Space | Pause or resume the simulation (rendering and FPS stay active) |
 | Up / Down | Increase or decrease speed |
 | Left / Right | Increase or decrease rotation speed |
+| H | Hold the current orbit (stop automatic regeneration) |
+| N | Switch to the next orbit |
+| P | Switch to the previous orbit |
 | L | Switch mouse lock |
-| C | Center the camera and switch mouse lock |
+| C | Center the camera (does not change mouse lock) |
 | R | Reset all settings to their default values |
 | F | Switch fullscreen mode |
-| G | Switch the GPU particle prototype on or off |
+| G | Switch GPU particle rendering on or off |
+| S | Save a screenshot to `hopalong.png` |
 | Q | Quit |
 
-The pointer controls the camera when mouse lock is off.
+With mouse lock off, the pointer steers the camera. Drag on the canvas to pan the camera. The panel area ignores canvas drag events. Scroll to zoom the field of view. The panel shows a hint for the mouse lock state.
 
 The settings panel has these controls:
 
-- Speed, rotation speed, and camera field of view
-- Points per subset, subset count, and level count
-- Mouse Locked and Center Camera check boxes
-- Reset Defaults and Quit buttons
-- Show FPS Counter check box
+- Speed, rotation speed, field of view, orbit parameters `a` through `e`, and the formula selector, with numeric value readouts
+- Pause Simulation, Hold Orbit, Previous Orbit, and Next Orbit controls
+- Points per subset, subset count, and level count sliders
+- Mouse Locked and Center Camera check boxes with control hints
+- Show FPS Counter and GPU Particles check boxes
+- Reset Defaults, Screenshot, Copy Preset, Paste Preset, and Quit buttons
+- Keyboard Shortcuts, collapsed by default and shown as a compact two-column list
 
 ## Project files
 
 | File | Responsibility |
 |------|----------------|
-| `main.blood` | Entry point |
-| `sim.blood` | Orbit math, camera state, settings, and particle-set data |
+| `main.blood` | Entry point and CLI option dispatch |
+| `sim.blood` | Orbit math, camera state, settings, shared orbit snapshots, and particle-set data |
 | `render.blood` | View-projection uniforms and camera math |
-| `sprite.blood` | `galaxy.png` luminance sprite, sampling, and the 3×3 splat kernel |
-| `raster.blood` | Parallel software particle rasterizer and RGBA frame output |
+| `sprite.blood` | `galaxy.png` luminance sprite, sampling, and the `(2r+1)`-tap splat kernel |
+| `raster.blood` | Parallel software particle rasterizer: chunked projection, band buckets, linear fixed-point accumulation, and tone mapping |
 | `theme.blood` | System appearance probe and the light/dark UI palette |
-| `app.blood` | Event loop, settings panel, input messages, and FPS overlay |
-| `bench.blood` | Frame pipeline benchmark (`--bench`) |
-| `gpu.blood` | GPU particle glue: Metal post-pass FFI and frame packing |
-| `ffi/gpu_mac.m` | Metal particle renderer (instanced billboards, galaxy sprite, additive blend) |
+| `app.blood` | Event loop, CLI parsing, screenshot capture, settings panel, input messages, and FPS overlay |
+| `preset.blood` | Versioned preset text format and validated import/export |
+| `bench.blood` | Frame pipeline benchmark with percentiles and sweeps (`--bench`) |
+| `gpu.blood` | GPU particle glue: Metal post-pass FFI, shared snapshot uploads, and frame packing |
+| `ffi/gpu_mac.m` | Metal particle renderer (per-set instanced billboards, galaxy sprite, linear RGBA16F accumulation, composite tone map) |
 | `ffi/gpu_stub.c` | GPU stub for Linux and Windows |
 | `docs/performance.md` | Measurements, roofline bounds, and the speedup proof |
 | `galaxy_data.blood` | Embedded `assets/galaxy.png` bytes |
 | `ffi/theme_mac.m` | AppKit probe for the macOS system appearance |
 | `ffi/theme_linux.c`, `ffi/theme_windows.c` | Dark-theme stubs for other targets |
-| `sim_tests.blood` | Tests for the simulation and colors |
+| `sim_tests.blood` | Tests for the simulation, colors, history, and shared snapshots |
 | `render_tests.blood` | Test for the camera uniforms |
-| `sprite_tests.blood` | Tests for sprite decode, sampling, and the splat kernel |
-| `raster_tests.blood` | Tests for the rasterizer |
-| `theme_tests.blood` | Tests for the light and dark palettes |
-| `app_tests.blood` | Tests for messages, the FPS window, and offscreen frames |
+| `sprite_tests.blood` | Tests for sprite decode, sampling, kernels, and embedded data equality |
+| `raster_tests.blood` | Tests for the rasterizer, dense tone mapping, and bucket equality |
+| `gpu_tests.blood` | Tests for GPU sprite filtering, matrix flattening, and metadata packing |
+| `theme_tests.blood` | Tests for the light and dark palettes and the theme probe |
+| `app_tests.blood` | Tests for messages, CLI options, pacing, readouts, presets, screenshots, determinism, and headless frames |
 
 ## How it works
 
 1. `sim.blood` computes 2D points with the Hopalong equations, then normalizes all points to `[-1500, 1500]`.
-2. `HopalongSim` keeps the current orbit for each subset and one baked copy for each particle set. A set takes a new copy only when it goes past the camera.
-3. `raster.blood` renders in two parallel phases with `std.tasks.par_for_chunks_mut`. Phase 1 projects the 49 particle sets into flat splat records (one chunk for each set). Phase 2 splits the frame into 20 horizontal bands. Workers clear their band and add the splats for each particle in it (9 clamped byte taps). Fog scales each contribution.
-4. `sprite.blood` decodes the embedded PNG with `pkg/image` and keeps one luminance value for each texel. For the 3×3 kernel, it integrates `lum * lum` over the sprite area that each buffer pixel cell covers. The footprint is the quad of the original billboard: 1% of the frame in each axis.
+2. `HopalongSim` keeps one shared snapshot for each orbit epoch. A particle set holds a snapshot slot and subset index, and switches to the latest snapshot when it goes past the camera. A wrap copies no point storage.
+3. `raster.blood` renders in two parallel phases with `std.tasks.par_for_chunks_mut`. Phase 1 projects fixed 512-particle chunks into compact splat records. A counting pass buckets splats by output band, and a prefix sum gives each chunk a disjoint slice in each band. Phase 2a clears each band into a u16 fixed-point linear buffer and adds 8-bit fractional kernel weights. Phase 2b maps each accumulated value through a 64K tone-map lookup table to sRGB RGBA8.
+4. The splat radius comes from the frame height: 3×3 at 720p and 5×5 (25 taps) at 1440p. Ultrawide frames widen the horizontal radius from the frame width. `sprite.blood` integrates `lum * lum` over the sprite area that each buffer pixel cell covers, for the billboard footprint of 1% of the frame in each axis.
 5. `app.blood` reads the window physical pixel size and renders the frame at that size. It uploads the frame as one UI image. The UI draws the image at the logical viewport size, so the output is 1:1 on Retina displays.
-6. The loop presents the same UI scene again while only the image texture changes. It rebuilds the scene only for input, theme, or overlay changes. The UI draws the settings panel and the FPS overlay on top of the particle image.
+6. The loop presents the same UI scene again while only the image texture changes. It rebuilds the scene only for input, theme, or overlay changes. The FPS text refreshes at 2 Hz (each 30 frames), not on each frame.
 7. Each 30 frames, `app.blood` asks the native probe for the system appearance. A change updates the palette and the window theme.
-8. The event loop uses a monotonic timer for the frame delta. The poll wait adapts to the last frame time to hold a 60 Hz rate.
-9. GPU mode (`--gpu`): `gpu.blood` packs the orbit points and set metadata into flat float buffers. `ffi/gpu_mac.m` draws 196,000 instanced billboard quads in a Metal post pass on the `pkg/ui` target texture. The shader ports `particle.wgsl` (clip-space billboard offset, exponential fog, additive galaxy sprite). The panel and FPS overlay stay visible through a fragment mask.
+8. The event loop uses a monotonic timer for the frame delta and paces frames against an absolute 60 Hz deadline (16.667 ms). A late frame does not sleep.
+9. GPU mode: `gpu.blood` uploads each shared `(snapshot version, subset)` point array once and points each set's metadata at its offset. `ffi/gpu_mac.m` uses one instanced billboard draw for each set. The vertex shader culls behind-camera and faint particles. The particle pass accumulates linear light into an RGBA16F offscreen texture. A composite pass applies the shared tone curve `c / (1 + c)` into the sRGB target. The shader discards particles behind the shared panel and FPS pill rectangles.
 
 ## Performance
 
-The fastest 2560×1440 frame is the GPU prototype at about 1.3–1.45 ms (median). That is 9.4–10.2× faster than the 13.4 ms baseline. At max points (2.45M particles) the GPU frame takes 12.4–13.5 ms, which fits a 60 Hz display period. The parallel CPU frame takes 4.1–5.3 ms (2.5–3.2× faster at the median, up to 3.5× at best). Its floor with zero particles is 2.6–3.7 ms (clear, texture upload, and present).
+The benchmark measures 2560×1440 frames on an Apple M1 Pro with 10 workers on macOS 27.2.1, Blood 0.0.19, commit `ad24ddb`:
 
-A 1000× gain needs 13.4 µs per frame. That frame write alone needs 1100 GB/s of memory bandwidth, while this machine measures 40–82 GB/s for 16-byte stores. [docs/performance.md](docs/performance.md) has the stage measurements, the lower bounds, and the reproducibility steps.
+```sh
+blood build && ./bloody_hopalong --bench
+```
 
-The GPU prototype sends its frame data in 2–3 µs: orbit points live in a persistent Metal buffer and only sets whose baked orbit changed copy their points. Its full frame takes about 1.3–1.45 ms, faster than the parallel CPU path. Its billboard is 0.25× the original size. The central 64 px of the sprite is filtered to 16 px, so the particles show the bright core as crisp dots.
+The main sections use 101 warmed frames. The GPU sweep uses 31 samples for each count.
+
+| Stage | p50 (µs) | p95 (µs) | p99 (µs) | Minimum (µs) |
+|-------|----------|----------|----------|--------------|
+| CPU render (project + splat, 196k) | 5580 | 6436 | 7056 | 4656 |
+| CPU clear + tone map (0 particles) | 1306 | 1721 | 1763 | 1229 |
+| CPU upload (`replace_image`) | 1169 | 1348 | 1432 | 925 |
+| CPU present (UI frame) | 1374 | 1851 | 3552 | 1139 |
+| CPU full frame (196k) | 9359 | 11526 | 25206 | 7684 |
+| CPU floor frame (0 particles) | 5116 | 6502 | 6977 | 4284 |
+| GPU send (pack + upload) | 0 | 0 | 1 | 0 |
+| GPU full frame (196k) | 1956 | 2445 | 2525 | 1557 |
+
+GPU particle sweep (full frame, p50 / p95):
+
+| Particles | Sets × points | p50 (µs) | p95 (µs) |
+|-----------|---------------|----------|----------|
+| 196,000 | 7 × 7 × 4,000 | 1881 | 2514 |
+| 490,000 | 7 × 7 × 10,000 | 3777 | 4350 |
+| 980,000 | 7 × 7 × 20,000 | 6304 | 7341 |
+| 2,450,000 (old maximum) | 7 × 7 × 50,000 | 15665 | 17248 |
+| 5,000,000 (UI maximum) | 10 × 10 × 50,000 | 27040 | 30002 |
+
+- The same-run CPU baseline is 9359 µs. The 196k GPU frame is 4.78× faster than that baseline.
+- The 2,450,000-particle GPU frame has a p50 of 15.7 ms, which fits the 16.7 ms period of a 60 Hz display. The 5,000,000-particle frame has a p50 of 27.0 ms, which does not fit 60 Hz.
+- CPU band sweep at 196k (render only): 10 bands = 7131 µs, 20 bands = 5352 µs, 40 bands = 5191 µs. The renderer derives the default band count from the worker count (2 bands for each worker).
+- Write bandwidth for a 64 MiB fill was 23.2 GB/s in this recorded run. The shared machine showed 23–87 GB/s across runs.
+- A 1000× gain needs 13.4 µs per frame. That frame write alone needs 1100 GB/s of memory bandwidth. [docs/performance.md](docs/performance.md) has the stage measurements, the lower bounds, and the reproducibility steps.
+
+The GPU prototype sends a frame in under 1 µs when no set wraps. Orbit points live in shared Metal buffer slots, and each unique snapshot subset uploads one time. The whole 128 px galaxy sprite is filtered 4× to 32×32. The shader maps the same central sprite region as the CPU kernel. The soft halo and crisp core stay consistent between the two paths.
 
 ## Theme support
 
@@ -134,11 +222,11 @@ The GPU prototype sends its frame data in 2–3 µs: orbit points live in a pers
 ## Differences from Hopalong Visoxide
 
 - The particle renderer runs on the CPU across worker threads. It does not use wgpu or a WGSL shader.
-- Each particle is a 3×3 splat. The kernel weights are integrated from the embedded `galaxy.png` sprite at the original billboard footprint.
-- The rasterizer adds bytes in sRGB space. The original shader blends in linear space on the GPU.
+- Each particle is a 3×3 splat at 720p and a 5×5 splat at 1440p. The kernel weights are integrated from the embedded `galaxy.png` sprite at the original billboard footprint.
+- The rasterizer accumulates linear light in a u16 fixed-point buffer and applies one tone curve `c / (1 + c)` for each band. The GPU path uses the same curve after linear RGBA16F accumulation.
 - The UI uses `pkg/ui` and `ui.kit` from Blood.
-- The settings panel uses a scroll area. Its sections do not collapse.
-- The criterion benchmark suite is not ported.
+- The settings panel uses a scroll area and a collapsed shortcut list.
+- The criterion benchmark suite is not ported. `--bench` prints percentiles and sweeps instead.
 
 ## Tests
 
@@ -146,11 +234,16 @@ The GPU prototype sends its frame data in 2–3 µs: orbit points live in a pers
 blood test
 ```
 
-The test suite has 41 tests:
+The test suite has 88 tests:
 
-- 21 simulation tests, ported from the Rust unit tests
+- 30 simulation tests, ported from the Rust unit tests plus snapshot, history, and formula tests
 - 1 camera-uniform test
-- 5 rasterizer tests
-- 5 sprite tests
-- 3 theme tests
-- 6 application tests, with headless Metal frame checks for both themes and for the GPU post pass when the host has a GPU
+- 8 rasterizer tests, including tone mapping and bucket equality
+- 6 sprite tests
+- 5 GPU glue tests
+- 5 theme tests
+- 33 application tests, including CLI, pacing, presets, screenshots, determinism, and headless Metal frame checks for both themes and the GPU post pass
+
+## License
+
+This project uses the MIT License. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).
