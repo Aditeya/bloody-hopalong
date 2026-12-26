@@ -54,6 +54,8 @@ On macOS with a Metal device, the application starts in GPU mode and uses the CP
 | `--preset PATH` | Load a preset text file before the first frame |
 | `--theme MODE` | Set the theme mode: `system`, `dark`, or `light` |
 | `--bench` | Run the benchmark and print percentiles and sweeps |
+| `--help`, `-h` | Print the option list and exit |
+| `--version` | Print the version and exit |
 
 At startup, the application prints the active seed, formula, orbit parameters, and GPU mode to stderr.
 
@@ -247,7 +249,7 @@ The GPU prototype sends a frame in 0–1 µs when no set wraps. Orbit points liv
 blood test
 ```
 
-The test suite has 100 tests:
+The test suite has 101 tests:
 
 - 32 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, timing, and reset tests
 - 1 camera-uniform test
@@ -255,7 +257,7 @@ The test suite has 100 tests:
 - 6 sprite tests
 - 6 GPU glue tests
 - 6 theme tests, including theme modes
-- 41 application tests, including CLI, pacing, presets, file save/load, screenshots, determinism, look controls, theme modes, orbit status, renderer status, reset, and headless Metal frame checks for both themes, the GPU post pass, and adaptive-resolution accumulation
+- 42 application tests, including CLI help/version, pacing, presets, file save/load, screenshots, determinism, look controls, theme modes, orbit status, renderer status, reset, and headless Metal frame checks for both themes, the GPU post pass, and adaptive-resolution accumulation
 
 ## License
 

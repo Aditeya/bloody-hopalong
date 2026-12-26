@@ -2,6 +2,14 @@ namespace bloody_hopalong
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     let opts = parse_args(std.os.args())
+    if opts.help {
+        std.sys.Stdio.eprintln(usage_text())
+        return 0u8
+    }
+    if opts.version {
+        std.sys.Stdio.eprintln("bloody_hopalong ${APP_VERSION}")
+        return 0u8
+    }
     if opts.bench {
         provide { ui.WindowHost, ThemeProbe, std.tasks.PoolTasks, GpuParticles } {
             return bench.run()
