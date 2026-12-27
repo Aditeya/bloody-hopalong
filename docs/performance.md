@@ -62,6 +62,19 @@ The simulation recycles empty snapshot slots in `install_baked`, so the snapshot
 
 The CPU renderer uses only portable Blood code: `std.tasks` worker chunks and `std.simd` stores, with no architecture-specific intrinsics.
 
+A real wall-clock soak ran the windowed app (`./bloody_hopalong --seed 42`, default Metal GPU path) for 30 minutes on the M1 Pro, sampling RSS every 15 s (121 samples):
+
+| Window | Median RSS |
+|--------|------------|
+| 2–10 min | 75.6 MB |
+| 10–20 min | 75.3 MB |
+| 20–30 min | 74.2 MB |
+| Last 5 min | 74.2 MB |
+
+- RSS stayed between about 72 and 78 MB after startup; the fitted slope after the first minute is −0.09 MB/min.
+- The largest 30 s rise was a 4.2 MB transient; it returned to the plateau before the next sample.
+- The process ran for 1805 s and ended with SIGTERM from the timer (`exit=143`), with no errors in its log.
+
 ## Changes that gave the speedup
 
 1. Projection phase: workers project fixed 512-particle chunks into compact splat records.
