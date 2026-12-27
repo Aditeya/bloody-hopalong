@@ -1,0 +1,11 @@
+namespace bench
+
+test "benchmark host reliability detects present stalls" {
+    assert bench_host_reliable(1244, 1152)
+    assert bench_host_reliable(2000, 1200)
+    assert bench_host_reliable(3500, 1200)
+    assert !bench_host_reliable(3601, 1200)
+    assert !bench_host_reliable(8000, 1200)
+    assert !bench_host_reliable(6000, 2000)
+    assert !bench_host_reliable(100, 0)
+}

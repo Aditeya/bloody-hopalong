@@ -117,11 +117,11 @@ On current code with deterministic orbit shape, a headless 2560×1440 comparison
 | Lit pixels shared with CPU | | 90.1% of CPU lit |
 | Mean brightness ratio (GPU / CPU) | | 0.971 |
 
-The automated test `gpu frame matches cpu frame for a fixed seeded scene` compares a frozen 196k scene at 640×360 and asserts a mean channel difference below 18 levels and lit overlap above 60% (observed 13.2 levels and 87.4%).
+The automated test `gpu frame matches cpu frame for a fixed seeded scene` compares a frozen 196k scene at 640×360 and asserts a mean channel difference below 18 levels and lit overlap above 60% (observed 13.2 levels and 87.4%). The 2560×1440 CPU and GPU PNGs were also compared by eye: they show the same orbit pattern, colors, particle positions, soft halo, and brightness.
 
 ## Limits of this evidence
 
 - No measurement can show absolute optimality. These numbers are measured lower bounds for this pipeline on this machine.
 - Frame times vary with CPU frequency, GPU frequency, and background load. The benchmark prints p50, p95, p99, and minimum for each stage.
 - Vertex and fragment time are not separated with Metal timestamps. The benchmark prints the full command-buffer GPU time as `gpu-pass` for each sweep point, and the frame time includes it.
-- When the shared host is busy, `present` p50 rises far above its ~1.2 ms minimum and all frame times become unreliable. Check the `present` p50 before you record a run.
+- When the shared host is busy, `present` p50 rises far above its ~1.2 ms minimum and all frame times become unreliable. `--bench` prints a warning when `present` p50 is more than 3× its minimum or more than 3 ms above it; check the `present` p50 before you record a run.
