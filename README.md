@@ -4,7 +4,11 @@ A real-time Barry Martin Hopalong orbit visualizer written in Blood. It is a rem
 
 ![Screenshot](assets/screenshot.jpg)
 
+*Dark theme with the settings panel open and the simulation running.*
+
 ![Light theme](assets/screenshot-light.jpg)
+
+*Light theme with the settings panel open.*
 
 ## What it does
 
@@ -52,6 +56,7 @@ On macOS with a Metal device, the application starts in GPU mode and uses the CP
 | `--steps N` | Run N frames, then exit |
 | `--dt F` | Use the fixed frame step F seconds (clamped to 1/60..1/20) |
 | `--preset PATH` | Load a preset text file before the first frame |
+| `--panel` | Open the settings panel at startup |
 | `--theme MODE` | Set the theme mode: `system`, `dark`, or `light` |
 | `--bench` | Run the benchmark and print percentiles and sweeps (with `--seed N`, benchmark that seed) |
 | `--help`, `-h` | Print the option list and exit |
@@ -63,6 +68,12 @@ Two runs with the same seed, step count, and fixed step produce identical pixels
 
 ```sh
 ./bloody_hopalong --cpu --seed 42 --steps 5 --dt 0.016 --headless-render out.png
+```
+
+Add `--panel` to open the settings panel at startup. This is useful for headless captures:
+
+```sh
+./bloody_hopalong --cpu --theme dark --panel --seed 42 --steps 10 --dt 0.016 --headless-render out.png
 ```
 
 The Mac host also accepts offscreen render flags:
@@ -227,6 +238,8 @@ GPU particle sweep (full frame, p50 / p95):
 - The benchmark prints a warning when `present` p50 is more than 3× its minimum or more than 3 ms above it, which marks host stalls that make frame times unreliable.
 - A 1000× gain needs 13.4 µs per frame. That frame write alone needs 1100 GB/s of memory bandwidth. [docs/performance.md](docs/performance.md) has the stage measurements, the lower bounds, and the reproducibility steps.
 - A headless 2560×1440 CPU/GPU comparison on the same code with `--seed 42 --steps 3 --dt 0.016` measured a mean absolute channel difference of 4.87 levels, lit-pixel ratios of 28.91% (CPU) and 28.75% (GPU), 90.1% overlap, and a brightness ratio of 0.971.
+- The Rust Hopalong Visoxide Criterion benchmark (`sim_perf` at commit `3395d72`) on the same machine measured `generate_orbit` 5×4000 at 256.9 µs, 10×10000 at 1.311 ms, default 196k full rebuild at 375.6 µs, and 60 update frames at 5.88 µs. It measures simulation and orbit work, not frame rendering. See [docs/performance.md](docs/performance.md).
+- A 30-minute wall-clock soak of the windowed app kept RSS flat around 74–76 MB (fitted slope −0.09 MB/min after startup); see [docs/performance.md](docs/performance.md#long-run-memory-stability).
 
 The GPU prototype sends a frame in 0–1 µs when no set wraps. Orbit points live in shared Metal buffer slots, and each unique snapshot subset uploads one time. The GPU draws one point primitive for each particle and uses an RGBA16F accumulation texture at full resolution up to 2M particles, half resolution above 2M, and quarter resolution above 4M; the composite pass upsamples it with the linear sampler. The whole 128 px galaxy sprite is filtered 4× to 32×32, and the shader maps the same central sprite region as the CPU kernel, so the soft halo and crisp core stay consistent between the two paths.
 
