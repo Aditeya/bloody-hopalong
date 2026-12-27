@@ -1,32 +1,44 @@
 namespace bloody_hopalong
 
-test "dark palette matches the cosmic theme" {
+test "dark palette is charcoal with light monochrome controls" {
     let p = Palette.for_theme(ui.tokens.Theme.Dark)
-    assert ui.linear_to_srgb_u8(p.panel_bg.r) < 30u8
-    assert ui.linear_to_srgb_u8(p.panel_bg.g) < 30u8
-    assert ui.linear_to_srgb_u8(p.title.r) == 255u8
-    assert ui.linear_to_srgb_u8(p.text.r) > 180u8
-    assert ui.linear_to_srgb_u8(p.fps_green.g) > 200u8
+    assert ui.linear_to_srgb_u8(p.window_bg.r) < 30u8
+    assert ui.linear_to_srgb_u8(p.window_bg.g) < 30u8
+    assert ui.linear_to_srgb_u8(p.panel_bg.r) < 40u8
+    assert ui.linear_to_srgb_u8(p.card_bg.r) > ui.linear_to_srgb_u8(p.panel_bg.r)
+    assert ui.linear_to_srgb_u8(p.text.r) > 240u8
+    assert ui.linear_to_srgb_u8(p.primary_bg.r) > 240u8
+    assert ui.linear_to_srgb_u8(p.primary_fg.r) < 40u8
+    assert ui.linear_to_srgb_u8(p.slider_fill.r) > 240u8
+    assert ui.linear_to_srgb_u8(p.slider_track.r) < 100u8
+    assert p.shadow_alpha > 0.3
 }
 
-test "light palette uses a bright panel and dark text" {
+test "light palette is near-white with black controls and hairlines" {
     let p = Palette.for_theme(ui.tokens.Theme.Light)
-    assert ui.linear_to_srgb_u8(p.panel_bg.r) > 230u8
-    assert ui.linear_to_srgb_u8(p.panel_bg.g) > 230u8
-    assert ui.linear_to_srgb_u8(p.panel_bg.b) > 240u8
-    assert ui.linear_to_srgb_u8(p.title.r) < 40u8
-    assert ui.linear_to_srgb_u8(p.section.b) > 140u8
-    assert ui.linear_to_srgb_u8(p.text.r) < 60u8
-    assert ui.linear_to_srgb_u8(p.reset.r) > ui.linear_to_srgb_u8(p.reset.b)
-    assert ui.linear_to_srgb_u8(p.quit.r) > ui.linear_to_srgb_u8(p.quit.g)
+    assert ui.linear_to_srgb_u8(p.window_bg.r) >= 240u8
+    assert ui.linear_to_srgb_u8(p.panel_bg.r) == 255u8
+    assert ui.linear_to_srgb_u8(p.panel_bg.b) == 255u8
+    assert ui.linear_to_srgb_u8(p.card_bg.r) == 255u8
+    assert ui.linear_to_srgb_u8(p.text.r) < 40u8
+    assert ui.linear_to_srgb_u8(p.muted.r) > 90u8 && ui.linear_to_srgb_u8(p.muted.r) < 150u8
+    assert ui.linear_to_srgb_u8(p.primary_bg.r) < 40u8
+    assert ui.linear_to_srgb_u8(p.primary_fg.r) == 255u8
+    assert ui.linear_to_srgb_u8(p.slider_fill.r) < 40u8
+    assert ui.linear_to_srgb_u8(p.slider_track.r) > 200u8
+    // Controls stay monochrome: no red accent in the chrome.
+    assert ui.linear_to_srgb_u8(p.primary_bg.r) == ui.linear_to_srgb_u8(p.primary_bg.b)
+    assert ui.linear_to_srgb_u8(p.slider_fill.r) == ui.linear_to_srgb_u8(p.slider_fill.b)
+    assert ui.linear_to_srgb_u8(p.switch_on.r) == ui.linear_to_srgb_u8(p.switch_on.b)
+    assert p.shadow_alpha > 0.0 && p.shadow_alpha < 0.3
 }
 
 test "system theme probe maps dark to Dark and light to Light" {
     let dark = Palette.dark()
     let light = Palette.light()
     assert ui.linear_to_srgb_u8(dark.panel_bg.r) != ui.linear_to_srgb_u8(light.panel_bg.r)
-    assert ui.linear_to_srgb_u8(Palette.for_theme(ui.tokens.Theme.Light).title.r) == ui.linear_to_srgb_u8(light.title.r)
-    assert ui.linear_to_srgb_u8(Palette.for_theme(ui.tokens.Theme.Dark).title.r) == ui.linear_to_srgb_u8(dark.title.r)
+    assert ui.linear_to_srgb_u8(Palette.for_theme(ui.tokens.Theme.Light).text.r) == ui.linear_to_srgb_u8(light.text.r)
+    assert ui.linear_to_srgb_u8(Palette.for_theme(ui.tokens.Theme.Dark).text.r) == ui.linear_to_srgb_u8(dark.text.r)
 }
 
 test "light FPS pill background is white, not yellow" {
@@ -34,6 +46,7 @@ test "light FPS pill background is white, not yellow" {
     assert ui.linear_to_srgb_u8(p.fps_bg.r) == 255u8
     assert ui.linear_to_srgb_u8(p.fps_bg.g) == 255u8
     assert ui.linear_to_srgb_u8(p.fps_bg.b) == 255u8
+    assert ui.linear_to_srgb_u8(p.fps_text.r) < 40u8
 }
 
 test "system_theme probe returns a valid theme" {

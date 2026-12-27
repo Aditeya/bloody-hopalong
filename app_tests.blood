@@ -506,7 +506,7 @@ test "layout rects match panel and fps pill geometry" {
     assert p.x0 == PANEL_MARGIN && p.y0 == PANEL_MARGIN
     assert p.x1 == PANEL_MARGIN + PANEL_W
     assert p.y1 == 720.0 - PANEL_MARGIN
-    assert p.x1 == 288.0
+    assert p.x1 == 500.0
     let pill = fps_pill_rect(1280.0, fps_label(60).len())
     assert pill.x1 == 1280.0 - FPS_MARGIN_RIGHT
     assert pill.y0 == FPS_MARGIN_TOP && pill.y1 - pill.y0 == FPS_PILL_H
@@ -542,17 +542,20 @@ test "slider readouts use stable units and formats" {
     assert format_fixed(std.f32.NAN, 1) == "-"
 }
 
-test "shortcut list fits the 720p panel in two columns" {
+test "shortcut list rows split into key and action chips" {
     let list = shortcut_list()
     assert list.len() == 16
     for i in 0..list.len() {
         assert list[i].len() > 3
         for j in (i + 1)..list.len() { assert list[i] != list[j] }
+        let (key_text, action) = shortcut_parts(list[i])
+        assert key_text.len() > 0 && action.len() > 0
+        assert key_text.len() + action.len() + 2 == list[i].len()
     }
-    // Two columns of rows fit above the panel bottom at 720p.
-    let rows = (list.len() + 1) / 2
-    let body_top = PANEL_MARGIN + 14.0 + 26.0 + 1.0 + 34.0
-    assert body_top + rows.to_f32() * SHORTCUT_ROW_H < 720.0 - PANEL_MARGIN
+    let (k0, a0) = shortcut_parts("Tab  Panel")
+    assert k0 == "Tab" && a0 == "Panel"
+    let (k1, a1) = shortcut_parts("Up/Down  Speed")
+    assert k1 == "Up/Down" && a1 == "Speed"
     // Every shortcut key mentioned in the list has a key handler in draw.
     assert list[0] == "Tab  Panel"
     assert list[1] == "Space  Pause"
@@ -597,8 +600,6 @@ test "pause, hold, next, and previous orbit messages" {
         update(mut s, .NextOrbit, mut cmds)
         assert s.sim.history_pos == 1
         for ps in s.sim.particle_sets { assert ps.needs_update }
-        update(mut s, .ToggleShortcuts, mut cmds)
-        assert s.show_shortcuts
     }
 }
 
@@ -608,18 +609,19 @@ test "camera drag and zoom ignore the panel and stay clamped" {
         let cmds = ui.Cmds.new<Msg>()
         s.show_settings = true
         assert in_panel(true, 720.0, 100.0, 100.0)
-        assert !in_panel(true, 720.0, 400.0, 100.0)
+        assert in_panel(true, 720.0, 480.0, 100.0)
+        assert !in_panel(true, 720.0, 520.0, 100.0)
         assert !in_panel(false, 720.0, 100.0, 100.0)
         // Drag inside the panel does not start a drag.
         update(mut s, .DragStart { x: 100.0, y: 100.0 }, mut cmds)
         assert !s.dragging
         // Drag on the canvas pans the camera by the pointer delta.
         s.show_settings = false
-        update(mut s, .DragStart { x: 400.0, y: 300.0 }, mut cmds)
+        update(mut s, .DragStart { x: 600.0, y: 300.0 }, mut cmds)
         assert s.dragging
-        update(mut s, .Pointer { x: 420.0, y: 290.0 }, mut cmds)
+        update(mut s, .Pointer { x: 620.0, y: 290.0 }, mut cmds)
         assert s.sim.camera_x == -40.0 && s.sim.camera_y == -20.0
-        update(mut s, .Pointer { x: 400.0, y: 300.0 }, mut cmds)
+        update(mut s, .Pointer { x: 600.0, y: 300.0 }, mut cmds)
         assert s.sim.camera_x == 0.0 && s.sim.camera_y == 0.0
         update(mut s, .DragEnd, mut cmds)
         assert !s.dragging
@@ -996,19 +998,38 @@ test "cpu and gpu match brightness and fog with fixed seed and camera" {
     }
 }
 
-test "orbit parameter box is collapsed by default and toggles open" {
+test "settings pages switch by index and reset keeps the active page" {
     provide { std.sys.Clock.Live } {
-        let s = AppState.with_seed(44)
-        let cmds = ui.Cmds.new<Msg>()
-        assert !s.show_orbit
-        update(mut s, .ToggleOrbit, mut cmds)
-        assert s.show_orbit
-        update(mut s, .ToggleOrbit, mut cmds)
-        assert !s.show_orbit
-        // Preset apply does not open the advanced box.
-        let p = Preset.default()
-        apply_preset(mut s, p)
-        assert !s.show_orbit
+    let s = AppState.with_seed(44)
+    let cmds = ui.Cmds.new<Msg>()
+    assert s.page is .Simulation
+    assert Page.index(.Simulation) == 0 && Page.index(.Shortcuts) == 6
+    assert Page.label(.Orbit) == "Orbit" && Page.label(.Presets) == "Presets"
+    assert Page.icon(.Camera) == "camera" && Page.icon(.Particles) == "sparkles"
+    for i in 0..PAGE_COUNT {
+        update(mut s, .SelectPage { index: i }, mut cmds)
+        assert s.page == Page.from_index(i)
+        assert s.page.index() == i
+        assert s.page.icon().len() > 3
+    }
+    assert Page.from_label("simulation") is .Some(.Simulation)
+    assert Page.from_label("orbit") is .Some(.Orbit)
+    assert Page.from_label("camera") is .Some(.Camera)
+    assert Page.from_label("particles") is .Some(.Particles)
+    assert Page.from_label("appearance") is .Some(.Appearance)
+    assert Page.from_label("presets") is .Some(.Presets)
+    assert Page.from_label("shortcuts") is .Some(.Shortcuts)
+    assert Page.from_label("nope") is .None
+    update(mut s, .SelectPage { index: 99 }, mut cmds)
+    assert s.page is .Simulation
+    update(mut s, .SelectPage { index: 1 }, mut cmds)
+    assert s.page is .Orbit
+    // Reset defaults keeps the user on the page they were editing.
+    update(mut s, .ResetDefaults, mut cmds)
+    assert s.page is .Orbit
+    let cli = parse_args(["--page", "particles"])
+    assert cli.page is .Some(.Particles)
+    assert parse_args(["--page", "nope"]).page is .None
     }
 }
 
@@ -1242,10 +1263,15 @@ test "cli help, version, and usage text cover every flag" {
     assert std.text.contains(usage, "--preset")
     assert std.text.contains(usage, "--panel")
     assert std.text.contains(usage, "--sealook")
+    assert std.text.contains(usage, "--page NAME")
     let p = parse_args(["--panel"])
     assert p.panel
     let sl = parse_args(["--sealook"])
     assert sl.sealook
+    let pg = parse_args(["--page", "orbit"])
+    assert pg.page is .Some(.Orbit)
+    let both = parse_args(["--panel", "--page", "camera"])
+    assert both.panel && both.page is .Some(.Camera)
     assert std.text.contains(usage, "--bench")
     assert std.text.contains(usage, "--version")
     assert std.text.contains(usage, APP_VERSION)
@@ -1447,5 +1473,71 @@ test "sealook toggle, preset, and CLI flag update particle colors" {
         assert !s.sim.settings.sealook
         let cli = parse_args(["--sealook"])
         assert cli.sealook
+    }
+}
+
+test "settings window switches pages and toggles rows by pointer" {
+    let th = ui.tokens.Theme.Light
+    let w = ui.Scene.open<Msg>(128, 1280.0, 720.0)
+    let sh = ui.Window.headless(th)
+    let s = AppState.with_seed(42)
+    s.theme = th
+    s.show_settings = true
+    let text = ui.OutlineText {}
+    let _ = w.step(s, mut sh, text)
+    let base = ui.key("root").child("panel_layer").child("panel")
+    // Sidebar click switches the page.
+    let orbit_id = base.child("sidebar").child("nav_orbit").child("action")
+    let .Some(r) = ui.Scene.rect_of(w, orbit_id) else { assert false; return }
+    w.input(mut s, .Down { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 })
+    w.input(mut s, .Up { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 })
+    assert s.page is .Orbit
+    let _ = w.step(s, mut sh, text)
+    // Toggle row click flips the switch.
+    let paused_id = base.child("content").child("page_scroll").child("playback_card").child("paused")
+    let _ = w.step(s, mut sh, text)
+    s.page = .Simulation
+    w.invalidate()
+    let _ = w.step(s, mut sh, text)
+    let .Some(pr) = ui.Scene.rect_of(w, paused_id) else { assert false; return }
+    assert !s.sim.paused
+    w.input(mut s, .Activate { id: paused_id })
+    assert s.sim.paused
+    w.input(mut s, .Activate { id: paused_id })
+    assert !s.sim.paused
+    w.input(mut s, .Down { x: pr.x + 3.0, y: pr.y + pr.h * 0.5 })
+    w.input(mut s, .Up { x: pr.x + 3.0, y: pr.y + pr.h * 0.5 })
+    assert s.sim.paused
+}
+
+test "fps overlay pill draws a light card over the canvas" {
+    provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        if ui.host_capabilities().is_empty() { return }
+        let gsh = ui.Window.open(640.0, 360.0, "hopalong-fps-pill", ui.tokens.Theme.Light, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        defer gsh.close()
+        assert gsh.is_open()
+        let scene = ui.Scene.open<Msg>(64, 640.0, 360.0)
+        let st = AppState.with_seed(42)
+        st.theme = ui.tokens.Theme.Light
+        st.show_settings = false
+        st.show_fps = true
+        st.fps_shown = 60
+        let text = ui.OutlineText { advance: 8.0 }
+        step_frame(mut st, 0.016, 640.0, 360.0, mut gsh)
+        scene.invalidate()
+        let kind = scene.step(st, mut gsh, text)
+        let _ = gsh.present_offscreen(mut scene, kind, scene.wants_frame())
+        let px: buf<u8> = std.buf.filled<u8>(640 * 360 * 4, 0u8)
+        let got = {
+            let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, 640 * 360 * 4)
+            gsh.read_pixels(mut dst)
+        }
+        assert got == 640 * 360 * 4
+        let pill = fps_pill_rect(640.0, fps_label(60).len())
+        let x = (pill.x0 + 3.0).to_u64()
+        let y = ((pill.y0 + pill.y1) * 0.5).to_u64()
+        let off = (y * 640u64 + x) * 4
+        // The pill is a near-white card with a hairline border, not the old green pill.
+        assert px[off] > 200u8 && px[off + 1] > 200u8 && px[off + 2] > 200u8
     }
 }
