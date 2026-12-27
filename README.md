@@ -2,15 +2,15 @@
 
 A real-time Barry Martin Hopalong orbit visualizer written in Blood. It is a remake of [Hopalong Visoxide](https://github.com/Aditeya/hopalong-visoxide) (Rust, eframe/egui, wgpu).
 
-![Screenshot](assets/screenshot.jpg)
+![Screenshot](assets/screenshot.webp)
 
 *Dark theme with the settings panel open and the simulation running.*
 
-![Light theme](assets/screenshot-light.jpg)
+![Light theme](assets/screenshot-light.webp)
 
 *Light theme with the settings panel open.*
 
-![SeaLook pet-vision mode](assets/sealook.jpg)
+![SeaLook pet-vision mode](assets/sealook.webp)
 
 *SeaLook mode: the same scene in the blue-violet, yellow, and gray palette that cats and dogs see.*
 
@@ -50,6 +50,10 @@ On macOS with a Metal device, the application starts in GPU mode and uses the CP
 ./bloody_hopalong --cpu
 ./bloody_hopalong --gpu
 ```
+
+![GPU particle renderer](assets/gpu-prototype.webp)
+
+*Metal GPU point-primitive renderer at 2560×1440.*
 
 ### Command-line options
 
