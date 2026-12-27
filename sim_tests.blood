@@ -504,3 +504,41 @@ test "orbit shape depends only on parameters, formula, and counts" {
     }
     assert differs
 }
+
+test "long simulated time keeps snapshot pool and history bounded" {
+    let sim = HopalongSim.with_seed(95)
+    sim.settings.points_per_subset = 500
+    sim.settings.subset_count = 3
+    sim.settings.level_count = 3
+    sim.settings.speed = 3000.0
+    sim.settings.rotation_speed = 1.0
+    sim.set_orbit_interval(1.0)
+    sim.full_rebuild()
+    // 3000 steps of 50 ms simulate 150 seconds (about 150 orbit regenerations).
+    for _ in 0..3000u64 { sim.update(0.05) }
+    assert sim.orbit_version > 100
+    assert sim.orbit_history.len() <= ORBIT_HISTORY_MAX
+    assert sim.history_pos < sim.orbit_history.len()
+    assert sim.particle_sets.len() == 9
+    for ps in sim.particle_sets {
+        assert ps.baked_slot < sim.baked_orbits.len()
+        assert !sim.baked_orbits[ps.baked_slot].subsets.is_empty()
+    }
+    // Snapshot slots are recycled instead of growing with the number of orbits.
+    assert sim.baked_orbits.len() <= 16
+    let stored_points: u64 = 0
+    let empty_slots: u64 = 0
+    for b in sim.baked_orbits {
+        if b.subsets.is_empty() { empty_slots += 1 }
+        for sub in b.subsets { stored_points += sub.len() }
+    }
+    let _ = empty_slots
+    let max_stored = 16u64 * 3u64 * 500u64
+    assert stored_points <= max_stored
+    // Points finally baked by every set come from a live shared snapshot.
+    for si in 0..sim.particle_sets.len() {
+        assert sim.baked_point_count(si) == 500
+        let p = sim.baked_point(si, 0)
+        assert std.f32.is_finite(p[0]) && std.f32.is_finite(p[1])
+    }
+}

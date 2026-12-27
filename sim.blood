@@ -339,8 +339,22 @@ priv fn HopalongSim.drop_unused_baked(mut sim: HopalongSim) {
 }
 
 /// Stores the staging orbit as one shared snapshot for sets that wrap next.
+/// Reuses an empty slot from an older orbit so the pool stays bounded over long runs.
 priv fn HopalongSim.install_baked(mut sim: HopalongSim) {
     sim.drop_unused_baked()
+    let free: i64 = -1
+    for i in 0..sim.baked_orbits.len() {
+        if sim.baked_orbits[i].subsets.is_empty() {
+            free = i.to_i64()
+            break
+        }
+    }
+    if free >= 0 {
+        let slot = free.to_u64()
+        sim.baked_orbits[slot] = BakedOrbit { version: sim.orbit_version, subsets: sim.orbit_subsets.clone() }
+        sim.latest_baked_slot = slot
+        return
+    }
     let slot = sim.baked_orbits.len()
     sim.baked_orbits.push(BakedOrbit { version: sim.orbit_version, subsets: sim.orbit_subsets.clone() })
     sim.latest_baked_slot = slot
