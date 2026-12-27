@@ -1,36 +1,37 @@
-# Project facts
+# bloody_hopalong
 
-This is the `bloody_hopalong` Blood package: a Blood remake of Hopalong Visoxide.
-It has a parallel CPU rasterizer and a Metal GPU post pass for macOS.
+Blood package: Hopalong orbit visualizer with a portable CPU rasterizer and a macOS Metal GPU pass. `README.md` holds user behavior, flags, presets, and controls. `docs/performance.md` holds recorded measurements and parity results. Update the matching document when behavior changes.
 
-## Commands
+## Work loop
 
-- `blood check` and `blood test` after edits (110 tests).
-- `blood build` writes `./bloody_hopalong`.
-- `./bloody_hopalong --bench` runs the benchmark (percentiles, CPU band sweep, GPU particle sweep to 5M).
-- Deterministic headless run: `./bloody_hopalong --cpu --seed 42 --steps 5 --dt 0.016 --headless-render out.png`.
-- Scripted headless run: `BLOOD_UI_HEADLESS_SCRIPT=1 ./bloody_hopalong --headless-render out.png`.
-- `--gpu` and `--cpu` force the render path. On macOS with Metal, GPU mode is the default.
+1. Change code and tests together. A feature, control, preset, or performance change also updates `README.md` and `docs/performance.md`.
+2. Run `blood check` and `blood test`. Both must pass with zero failures and zero refusals.
+3. Run `blood build` and exercise the changed path: `./bloody_hopalong --cpu --seed 42 --steps 5 --dt 0.016 --headless-render out.png`, a scripted headless GPU run, or `./bloody_hopalong --bench`.
+4. Done means the test output and one artifact are visible: pixel hash, benchmark row, screenshot, or issue list.
 
-## Source map
+## Routing: open the file when the task touches it
 
-- `main.blood`: CLI dispatch (`parse_args` lives in `app.blood`).
-- `sim.blood`: Hopalong math, `HopalongSim`, settings, orbit history, and shared `baked_orbits` snapshots.
-- `render.blood`: view-projection uniforms and the shared tone curve constants with `raster.blood`.
-- `raster.blood`: chunked projection (512 particles), band buckets, u16 linear accumulation, 64K tone-map LUT, 3x3 at 720p / 5x5 at 1440p splats.
-- `sprite.blood`: `Sprite`, luminance sampling, and `kernel_weights` / `kernel9`.
-- `gpu.blood`: `GpuParticles` extern service, shared snapshot upload slots, `pack_gpu_meta_with`, GPU sprite filter.
-- `ffi/gpu_mac.m`: Metal post pass. Point primitives (one vertex per particle), adaptive RGBA16F accumulation (full up to 2M, half above 2M, quarter above 4M), composite tone map, prewarm, 4-slot metadata ring, shared panel/pill masks. The `blood_mac_set_post_pass` ABI is pinned to Blood 0.0.19 `pkg/ui/mac/ui_abi.h`.
-- `ffi/gpu_stub.c`: non-Mac GPU stubs (`available` and `prewarm` return 0, `frame` returns 0).
-- `preset.blood`: `hopalong-preset v1` text format, validation, clamping, and `apply_preset`.
-- `bench.blood`: `--bench`; uses `AppState.with_seed` and `frame_once`.
+- CPU splats, bands, tone map -> `raster.blood` and `sprite.blood`. Keep CPU splat radius, exposure, fog, and the `c / (1 + c)` curve aligned with the Metal shader.
+- Metal pass, masks, point size, accumulation resolution -> `ffi/gpu_mac.m` and `gpu.blood`. Accumulation is full resolution through 2M particles, half above 2M, and quarter above 4M. Mask coordinates use `scale / factor`.
+- Orbit math, history, palette, look, camera, snapshots -> `sim.blood`. Orbit shape depends only on parameters `a..e`, formula, subset count, and point count (`generate_orbit_fixed`). `install_baked` recycles empty snapshot slots.
+- Panel, controls, shortcuts, event loop, CLI parsing, theme mode -> `app.blood`. CLI entry is `main.blood`. Preset text and file I/O live in `preset.blood`. Benchmark lives in `bench.blood`.
+- FFI service changes -> add every symbol in `package.blood` and keep the same signature in `ffi/gpu_stub.c`. Stub compile check: `clang -std=c11 -Wall -Wextra -Werror -fsyntax-only ffi/gpu_stub.c ffi/theme_linux.c ffi/theme_windows.c`. The post-pass ABI is pinned to Blood 0.0.19 `pkg/ui/mac/ui_abi.h`.
+- Preset changes -> keep the `hopalong-preset v1` header for compatible keys. Old v1 files without `theme_mode` pin `theme`. Keep `APP_VERSION` equal to the `version` in `package.blood`.
+- Platform work -> macOS is the tested runtime. Linux and Windows stubs compile-check, and their runtime checks are tracked in GitHub issues.
 
-## Package and platform
+## Test patterns
 
-- Package caps: `.Fs`, `.Env`, `.Stdio`, `.Clock`, `.Random`, `.Scheduler` (same for `test_caps`).
-- FFI symbols are listed in `package.blood`; add a symbol there for each new `extern service` op.
-- `ui.WindowHost` tests need `provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles }`. Real-filesystem tests use `provide { std.sys.Host }`; memory filesystem tests use `provide { std.sys.MemFs }`.
-- GPU tests check `gpu_available()` and return early on targets without Metal.
-- Need `std.sys.Fs` in a signature to use the filesystem; `std.sys.Stdio` for `eprintln`.
-- Tests that need tasks write `provide { std.tasks.PoolTasks }`.
-- The embedded `galaxy_data.blood` must stay equal to `assets/galaxy.png`.
+- Headless UI or GPU test root: `provide { ui.WindowHost, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles }`. Gate GPU tests with `if !gpu_available() { return }`.
+- CPU raster tests: `provide { std.tasks.PoolTasks }`.
+- Real filesystem read: `provide { std.sys.Host }`. In-memory read or write: `provide { std.sys.MemFs }`.
+- Test titles with spaces can refuse substring filters. Pass the file (`blood test 'app_tests.blood'`) or the full title.
+- `dbg()` is stripped in release builds. Assert the value or write a PPM/PNG to inspect.
+- The golden raster pixel hash in `raster_tests.blood` changes only with an intended rendering change. Update it in the same commit.
+
+## Invariants tests guard
+
+- `galaxy_data.blood` equals `assets/galaxy.png`.
+- Presets round-trip settings, orbit, hues, theme mode, and GPU mode. Shared presets reproduce the same points and colors across seeds.
+- CPU and GPU agree on fog ratio, brightness, and full-frame parity (`app_tests.blood`).
+- Long simulated time keeps the snapshot pool and history bounded (`sim_tests.blood`).
+- Recorded benchmark numbers come from a clean `./bloody_hopalong --bench` run: `present` p50 near its ~1.2 ms minimum. A stalled host prints a warning; rerun on an idle host.
