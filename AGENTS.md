@@ -31,7 +31,7 @@ Blood package: Hopalong orbit visualizer with a portable CPU rasterizer and a ma
 
 ## Invariants tests guard
 
-- `galaxy_data.blood` equals `assets/galaxy.png`.
+- `galaxy_data.blood` equals `assets/galaxy.png`, and `icon_data.blood` equals `assets/icon.png`.
 - Presets round-trip settings, orbit, hues, theme mode, and GPU mode. Shared presets reproduce the same points and colors across seeds.
 - CPU and GPU agree on fog ratio, brightness, and full-frame parity (`app_tests.blood`).
 - Long simulated time keeps the snapshot pool and history bounded (`sim_tests.blood`).

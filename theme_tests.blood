@@ -72,3 +72,22 @@ test "theme mode labels, indices, and cycle are stable" {
     assert ThemeMode.next(.Dark) is .Light
     assert ThemeMode.next(.Light) is .System
 }
+
+test "embedded icon_data matches assets/icon.png and the icon files are present" {
+    provide { std.sys.Host } {
+        let disk = std.sys.Fs.read("assets/icon.png") catch { _ => { assert false; return } }
+        assert disk.len() == ICON_PNG.len()
+        for i in 0..disk.len() {
+            if disk[i] != ICON_PNG[i] { assert false; return }
+        }
+        // PNG signature and 512x512 IHDR dimensions (big-endian).
+        assert ICON_PNG[0] == 137u8 && ICON_PNG[1] == 80u8 && ICON_PNG[2] == 78u8 && ICON_PNG[3] == 71u8
+        assert ICON_PNG[12] == 73u8 && ICON_PNG[13] == 72u8 && ICON_PNG[14] == 68u8 && ICON_PNG[15] == 82u8
+        assert ICON_PNG[16] == 0u8 && ICON_PNG[17] == 0u8 && ICON_PNG[18] == 2u8 && ICON_PNG[19] == 0u8
+        assert ICON_PNG[20] == 0u8 && ICON_PNG[21] == 0u8 && ICON_PNG[22] == 2u8 && ICON_PNG[23] == 0u8
+        let svg = std.sys.Fs.read_text("assets/icon.svg") catch { _ => { assert false; return } }
+        assert std.text.contains(svg, "<svg") && std.text.contains(svg, "viewBox=\"0 0 1024 1024\"")
+        let icns = std.sys.Fs.read("assets/icon.icns") catch { _ => { assert false; return } }
+        assert icns.len() > 1000 && icns[0] == 105u8 && icns[1] == 99u8 && icns[2] == 110u8 && icns[3] == 115u8
+    }
+}

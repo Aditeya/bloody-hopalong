@@ -9,3 +9,14 @@ int hopalong_system_is_dark(void) {
     ]];
     return [best isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0;
 }
+
+// Sets the running application's Dock icon from PNG bytes. Returns 1 on success.
+int hopalong_set_app_icon(const unsigned char *data, size_t len) {
+    if (data == NULL || len == 0) { return 0; }
+    NSData *bytes = [NSData dataWithBytes:data length:(NSUInteger)len];
+    NSImage *icon = [[NSImage alloc] initWithData:bytes];
+    if (icon == nil) { return 0; }
+    [NSApplication sharedApplication];
+    [NSApp setApplicationIconImage:icon];
+    return 1;
+}
