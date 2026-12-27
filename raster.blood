@@ -315,20 +315,31 @@ pub fn Rasterizer.render(mut r: Rasterizer, sim: HopalongSim, uniforms: Uniforms
         let r1 = r0 + rows.to_i64()
         let start = starts_r[bi].to_u64()
         let count = totals_r[bi].to_u64()
+        let tap_cols = rx * 2 + 1
         for j in 0..count {
             let sp = bucket_r[start + j]
             let cy = sp.y.to_i64()
             let yl = std.num.max<i64>(cy - ry_i, r0)
             let yh = std.num.min<i64>(cy + ry_i, r1 - 1i64)
+            // The projection culls splats so every tap lies inside the buffer; precompute the
+            // leftmost channel offset once for all rows instead of per tap.
+            let x_left = (sp.x.to_i64() - rx_i).to_u64() * 3
+            let sr = sp.r
+            let sg = sp.g
+            let sb = sp.b
             for yy in yl..=yh {
-                let row_off = (yy - r0).to_u64() * rw * 3
+                let row_off = (yy - r0).to_u64() * rw * 3 + x_left
                 let dy = yy - cy
                 let wrow = ((dy + ry_i) * cols).to_u64()
-                for k in 0..(rx * 2 + 1) {
+                let mut_off = row_off
+                let k: u64 = 0
+                while k < tap_cols {
                     let wq = kw_r[wrow + k]
-                    if wq == 0u32 { continue }
-                    let xx = (sp.x.to_i64() - rx_i + k.to_i64()).to_u64()
-                    acc_add(mut acc, row_off + xx * 3, (sp.r * wq) >> 8, (sp.g * wq) >> 8, (sp.b * wq) >> 8)
+                    if wq != 0u32 {
+                        acc_add(mut acc, mut_off, (sr * wq) >> 8, (sg * wq) >> 8, (sb * wq) >> 8)
+                    }
+                    mut_off += 3
+                    k += 1
                 }
             }
         }
@@ -361,10 +372,7 @@ priv fn quant_weight(w: f32) -> u32 {
 
 @inline(always)
 priv fn acc_add(mut acc: [u16], idx: u64, dr: u32, dg: u32, db: u32) {
-    let vr = acc[idx].to_u32() + dr
-    let vg = acc[idx + 1].to_u32() + dg
-    let vb = acc[idx + 2].to_u32() + db
-    acc[idx] = if vr > 65535u32 { 65535u16 } else { vr.to_u16() }
-    acc[idx + 1] = if vg > 65535u32 { 65535u16 } else { vg.to_u16() }
-    acc[idx + 2] = if vb > 65535u32 { 65535u16 } else { vb.to_u16() }
+    acc[idx] = std.num.min<u32>(acc[idx].to_u32() + dr, 65535u32).to_u16()
+    acc[idx + 1] = std.num.min<u32>(acc[idx + 1].to_u32() + dg, 65535u32).to_u16()
+    acc[idx + 2] = std.num.min<u32>(acc[idx + 2].to_u32() + db, 65535u32).to_u16()
 }

@@ -191,7 +191,7 @@ The settings panel has these controls:
 
 ## Performance
 
-The benchmark measures 2560×1440 frames on an Apple M1 Pro with 10 workers on macOS 27.2.1, Blood 0.0.19, commit `a9edc4b`:
+The benchmark measures 2560×1440 frames on an Apple M1 Pro with 10 workers on macOS 27.2.1, Blood 0.0.19, commit `5fd09b6`:
 
 ```sh
 blood build && ./bloody_hopalong --bench
@@ -201,29 +201,29 @@ The main sections use 101 warmed frames. The GPU sweep uses 31 samples for each 
 
 | Stage | p50 | p95 | p99 | Minimum |
 |-------|-----|-----|-----|---------|
-| CPU render (project + splat, 196k) | 4795 | 5598 | 6133 | 4241 |
-| CPU clear + tone map (0 particles) | 1451 | 2553 | 3105 | 1256 |
-| CPU upload (`replace_image`) | 1043 | 1276 | 1371 | 909 |
-| CPU present (UI frame) | 1244 | 2323 | 3801 | 1152 |
-| CPU full frame (196k) | 10061 | 14748 | 17497 | 8109 |
-| CPU floor frame (0 particles) | 5598 | 8786 | 9147 | 4561 |
-| GPU send (pack + upload) | 0 | 0 | 1 | 0 |
-| GPU full frame (196k) | 1340 | 2557 | 3017 | 1283 |
+| CPU render (project + splat, 196k) | 4721 | 6708 | 8057 | 3950 |
+| CPU clear + tone map (0 particles) | 1288 | 1794 | 2353 | 1226 |
+| CPU upload (`replace_image`) | 1005 | 1367 | 1564 | 923 |
+| CPU present (UI frame) | 1193 | 1569 | 1890 | 1124 |
+| CPU full frame (196k) | 7989 | 10748 | 11731 | 7040 |
+| CPU floor frame (0 particles) | 4248 | 5025 | 5112 | 3936 |
+| GPU send (pack + upload) | 0 | 1 | 1 | 0 |
+| GPU full frame (196k) | 1378 | 1639 | 1930 | 1317 |
 
 GPU particle sweep (full frame, p50 / p95):
 
 | Particles | Sets × points | p50 (µs) | p95 (µs) | GPU pass (µs, last frame) |
 |-----------|---------------|----------|----------|---------------------------|
-| 196,000 | 7 × 7 × 4,000 | 1421 | 2556 | 1077 |
-| 490,000 | 7 × 7 × 10,000 | 2575 | 3765 | 2083 |
-| 980,000 | 7 × 7 × 20,000 | 5337 | 6279 | 4399 |
-| 2,450,000 | 7 × 7 × 50,000 | 7168 | 7709 | 6613 |
-| 5,000,000 (UI maximum) | 10 × 10 × 50,000 | 8127 | 10282 | 7132 |
+| 196,000 | 7 × 7 × 4,000 | 1343 | 1469 | 1053 |
+| 490,000 | 7 × 7 × 10,000 | 2261 | 2611 | 1941 |
+| 980,000 | 7 × 7 × 20,000 | 4143 | 4462 | 3800 |
+| 2,450,000 | 7 × 7 × 50,000 | 5729 | 5988 | 5450 |
+| 5,000,000 (UI maximum) | 10 × 10 × 50,000 | 7054 | 7358 | 6467 |
 
-- The same-run CPU baseline is 10061 µs. The 196k GPU frame is 7.51× faster than that baseline.
-- Both the 2,450,000-particle and 5,000,000-particle GPU frames have p95 below the 16.7 ms period of a 60 Hz display (7.7 ms and 10.3 ms).
-- CPU band sweep at 196k (render only): 10 bands = 6235 µs, 20 bands = 5316 µs, 40 bands = 5397 µs. The renderer derives the default band count from the worker count (2 bands for each worker).
-- Write bandwidth for a 64 MiB fill was 24.0 GB/s in this recorded run.
+- The same-run CPU baseline is 7989 µs. The 196k GPU frame is 5.80× faster than that baseline.
+- Both the 2,450,000-particle and 5,000,000-particle GPU frames have p95 below the 16.7 ms period of a 60 Hz display (6.0 ms and 7.4 ms).
+- CPU band sweep at 196k (render only): 10 bands = 5661 µs, 20 bands = 4564 µs, 40 bands = 4472 µs. The renderer derives the default band count from the worker count (2 bands for each worker).
+- Write bandwidth for a 64 MiB fill was 33.6 GB/s in this recorded run.
 - The benchmark prints a warning when `present` p50 is more than 3× its minimum or more than 3 ms above it, which marks host stalls that make frame times unreliable.
 - A 1000× gain needs 13.4 µs per frame. That frame write alone needs 1100 GB/s of memory bandwidth. [docs/performance.md](docs/performance.md) has the stage measurements, the lower bounds, and the reproducibility steps.
 - A headless 2560×1440 CPU/GPU comparison on the same code with `--seed 42 --steps 3 --dt 0.016` measured a mean absolute channel difference of 4.87 levels, lit-pixel ratios of 28.91% (CPU) and 28.75% (GPU), 90.1% overlap, and a brightness ratio of 0.971.
@@ -242,6 +242,7 @@ The GPU prototype sends a frame in 0–1 µs when no set wraps. Orbit points liv
 
 - The particle renderer runs on the CPU across worker threads. It does not use wgpu or a WGSL shader.
 - Each particle is a 3×3 splat at 720p and a 5×5 splat at 1440p. The kernel weights are integrated from the embedded `galaxy.png` sprite at the original billboard footprint.
+- The CPU renderer uses only portable Blood code: `std.tasks` worker chunks and `std.simd` stores, with no architecture-specific intrinsics. It builds for macOS, Linux, and Windows targets.
 - The rasterizer accumulates linear light in a u16 fixed-point buffer and applies one tone curve `c / (1 + c)` for each band. The GPU path uses the same curve after linear RGBA16F accumulation.
 - The UI uses `pkg/ui` and `ui.kit` from Blood.
 - The settings panel uses a scroll area and a collapsed shortcut list.
@@ -253,9 +254,9 @@ The GPU prototype sends a frame in 0–1 µs when no set wraps. Orbit points liv
 blood test
 ```
 
-The test suite has 109 tests:
+The test suite has 110 tests:
 
-- 34 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, hue, determinism, timing, and reset tests
+- 35 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, hue, determinism, timing, reset, and simulated-time soak tests
 - 1 camera-uniform test
 - 8 rasterizer tests, including tone mapping, bucket equality, and particle size scaling
 - 6 sprite tests
