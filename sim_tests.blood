@@ -542,3 +542,45 @@ test "long simulated time keeps snapshot pool and history bounded" {
         assert std.f32.is_finite(p[0]) && std.f32.is_finite(p[1])
     }
 }
+
+test "sealook keeps only blue-violet, yellow, and gray particle colors" {
+    // Dogs and cats are dichromatic: blue-violet and yellow stay colorful; red, orange,
+    // green, and magenta become muted gray/brown shades.
+    for i in 0..72u64 {
+        let hue = i.to_f32() / 72.0
+        let c = pet_visible_color(hue, 0.8, 1.0, true)
+        let r = c[0].to_u32()
+        let g = c[1].to_u32()
+        let b = c[2].to_u32()
+        let hi = std.num.max<u32>(r, std.num.max<u32>(g, b))
+        let lo = std.num.min<u32>(r, std.num.min<u32>(g, b))
+        let gray = hi - lo <= 36u32
+        let yellow = r > b + 30u32 && g > b + 30u32 && r + 6u32 >= g
+        let blue = b > r + 15u32 && b > g && b >= 140u32
+        assert gray || yellow || blue
+    }
+    // Saturated red and green lose their color; blue and yellow stay saturated.
+    let red = pet_visible_color(0.0, 1.0, 1.0, true)
+    let green = pet_visible_color(0.33, 1.0, 1.0, true)
+    let blue = pet_visible_color(0.66, 1.0, 1.0, true)
+    let yellow = pet_visible_color(0.15, 1.0, 1.0, true)
+    assert red[0].to_i32() - red[2].to_i32() < 80
+    assert green[1].to_i32() - green[0].to_i32() < 40
+    assert blue[2] > blue[0] + 80
+    assert yellow[0] > yellow[2] + 80 && yellow[1] > yellow[2] + 80
+    // Default mode keeps the original human-visible palette.
+    let normal = pet_visible_color(0.0, 1.0, 1.0, false)
+    assert normal == hsv_to_rgba_u8(0.0, 1.0, 1.0)
+    // Toggling refreshes cached colors and resets to false by default.
+    let sim = HopalongSim.with_seed(76)
+    let c0 = sim.particle_sets[0].cached_color
+    sim.set_sealook(true)
+    assert sim.settings.sealook
+    let c1 = sim.particle_sets[0].cached_color
+    assert c1[0] != c0[0] || c1[1] != c0[1] || c1[2] != c0[2]
+    sim.set_sealook(false)
+    let c2 = sim.particle_sets[0].cached_color
+    assert c2[0] == c0[0] && c2[1] == c0[1] && c2[2] == c0[2]
+    sim.reset_defaults()
+    assert !sim.settings.sealook
+}

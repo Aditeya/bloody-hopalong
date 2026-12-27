@@ -165,6 +165,8 @@ pub struct SimSettings {
     pub orbit_interval: f32 = ORBIT_REGEN_INTERVAL
     /// Hue rotation in turns (-0.5..0.5, mapped to -180..180 degrees).
     pub hue_shift: f32 = 0.0
+    /// SeaLook mode: restrict particle colors to the dichromatic cat/dog palette.
+    pub sealook: bool = false
 }
 
 /// One orbit version shared by every particle set baked at that epoch.
@@ -380,7 +382,7 @@ priv fn HopalongSim.init_particle_sets(mut sim: HopalongSim) {
                 subset_index: subset
                 level_index: level
                 hue
-                cached_color: hsv_to_rgba_u8(shifted_hue, sat, bright)
+                cached_color: pet_visible_color(shifted_hue, sat, bright, sim.settings.sealook)
                 baked_slot: sim.latest_baked_slot
                 baked_version: sim.orbit_version
             })
@@ -434,7 +436,7 @@ pub fn HopalongSim.update(mut sim: HopalongSim, dt: f32) {
                 ps.baked_version = sim.orbit_version
                 if idx < sim.hue_values.len() {
                     ps.hue = sim.hue_values[idx]
-                    ps.cached_color = hsv_to_rgba_u8(wrap_hue(ps.hue + sim.settings.hue_shift), sim.settings.saturation, sim.settings.brightness)
+                    ps.cached_color = pet_visible_color(wrap_hue(ps.hue + sim.settings.hue_shift), sim.settings.saturation, sim.settings.brightness, sim.settings.sealook)
                 }
                 ps.needs_update = false
             }
@@ -581,9 +583,46 @@ pub fn HopalongSim.refresh_colors(mut sim: HopalongSim) {
     let sat = std.f32.clamp(sim.settings.saturation, SATURATION_MIN, SATURATION_MAX)
     let bright = std.f32.clamp(sim.settings.brightness, BRIGHTNESS_MIN, BRIGHTNESS_MAX)
     let shift = std.f32.clamp(sim.settings.hue_shift, HUE_SHIFT_MIN, HUE_SHIFT_MAX)
+    let sealook = sim.settings.sealook
     for ps in mut sim.particle_sets {
-        ps.cached_color = hsv_to_rgba_u8(wrap_hue(ps.hue + shift), sat, bright)
+        ps.cached_color = pet_visible_color(wrap_hue(ps.hue + shift), sat, bright, sealook)
     }
+}
+
+/// Maps a hue to the dichromatic palette that cats and dogs see. Blue-violet and yellow stay
+/// colorful; red, orange, green, and magenta become muted gray/brown shades.
+pub fn pet_visible_color(hue: f32, saturation: f32, brightness: f32, sealook: bool) -> [u8; 4] {
+    if !sealook { return hsv_to_rgba_u8(hue, saturation, brightness) }
+    let h = wrap_hue(hue)
+    let sat = std.f32.clamp(saturation, 0.0, 1.0)
+    let val = std.f32.clamp(brightness, 0.0, 1.0)
+    if h >= 0.50 && h < 0.80 {
+        // Blue to blue-violet.
+        let t = (h - 0.50) / 0.30
+        return hsv_to_rgba_u8(0.60 + t * 0.13, sat * 0.88, val)
+    }
+    if h >= 0.80 && h < 0.92 {
+        // Violet shifts toward blue-violet and dims slightly.
+        let t = (h - 0.80) / 0.12
+        return hsv_to_rgba_u8(0.74 - t * 0.06, sat * 0.62, val * 0.92)
+    }
+    if h >= 0.10 && h < 0.30 {
+        // Yellow-green to yellow.
+        let t = (h - 0.10) / 0.20
+        return hsv_to_rgba_u8(0.125 + t * 0.045, sat * 0.82, val)
+    }
+    if h >= 0.30 && h < 0.50 {
+        // Green and cyan read as neutral gray.
+        return hsv_to_rgba_u8(0.25, sat * 0.06, val * 0.9)
+    }
+    // Red, orange, and magenta read as muted warm gray/brown.
+    hsv_to_rgba_u8(0.11, sat * 0.14, val * 0.85)
+}
+
+/// Turns SeaLook pet-vision color mode on or off and refreshes particle colors.
+pub fn HopalongSim.set_sealook(mut sim: HopalongSim, on: bool) {
+    sim.settings.sealook = on
+    sim.refresh_colors()
 }
 
 /// Replaces the subset hue palette (one hue per subset) and refreshes particle colors.
@@ -594,7 +633,7 @@ pub fn HopalongSim.set_hues(mut sim: HopalongSim, hues: Vec<f32>) {
         let idx = ps.subset_index
         if idx < sim.hue_values.len() {
             ps.hue = sim.hue_values[idx]
-            ps.cached_color = hsv_to_rgba_u8(wrap_hue(ps.hue + sim.settings.hue_shift), sim.settings.saturation, sim.settings.brightness)
+            ps.cached_color = pet_visible_color(wrap_hue(ps.hue + sim.settings.hue_shift), sim.settings.saturation, sim.settings.brightness, sim.settings.sealook)
         }
     }
     if sim.history_pos < sim.orbit_history.len() {
