@@ -224,6 +224,7 @@ GPU particle sweep (full frame, p50 / p95):
 - Both the 2,450,000-particle and 5,000,000-particle GPU frames have p95 below the 16.7 ms period of a 60 Hz display (7.7 ms and 10.3 ms).
 - CPU band sweep at 196k (render only): 10 bands = 6235 µs, 20 bands = 5316 µs, 40 bands = 5397 µs. The renderer derives the default band count from the worker count (2 bands for each worker).
 - Write bandwidth for a 64 MiB fill was 24.0 GB/s in this recorded run.
+- The benchmark prints a warning when `present` p50 is more than 3× its minimum or more than 3 ms above it, which marks host stalls that make frame times unreliable.
 - A 1000× gain needs 13.4 µs per frame. That frame write alone needs 1100 GB/s of memory bandwidth. [docs/performance.md](docs/performance.md) has the stage measurements, the lower bounds, and the reproducibility steps.
 - A headless 2560×1440 CPU/GPU comparison on the same code with `--seed 42 --steps 3 --dt 0.016` measured a mean absolute channel difference of 4.87 levels, lit-pixel ratios of 28.91% (CPU) and 28.75% (GPU), 90.1% overlap, and a brightness ratio of 0.971.
 
@@ -252,7 +253,7 @@ The GPU prototype sends a frame in 0–1 µs when no set wraps. Orbit points liv
 blood test
 ```
 
-The test suite has 108 tests:
+The test suite has 109 tests:
 
 - 34 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, hue, determinism, timing, and reset tests
 - 1 camera-uniform test
@@ -260,6 +261,7 @@ The test suite has 108 tests:
 - 6 sprite tests
 - 6 GPU glue tests
 - 6 theme tests, including theme modes
+- 1 benchmark host-reliability test
 - 47 application tests, including CLI help/version, version-manifest check, full-frame CPU/GPU parity, pacing, presets, file save/load, screenshots, determinism, look controls, theme modes, orbit status, renderer status, reset, and headless Metal frame checks for both themes, the GPU post pass, and adaptive-resolution accumulation
 
 ## License

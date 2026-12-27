@@ -25,6 +25,14 @@ priv fn min_of(xs: [u64]) -> u64 {
     m
 }
 
+/// True when `present` timings show no host stall: p50 is near the minimum (within 3x and 3 ms).
+pub fn bench_host_reliable(present_p50_us: u64, present_min_us: u64) -> bool {
+    if present_min_us == 0 { return false }
+    if present_p50_us > present_min_us * 3u64 { return false }
+    if present_p50_us > present_min_us + 3000u64 { return false }
+    true
+}
+
 priv fn print_stats(label: str, mut xs: Vec<u64>) needs { std.sys.Stdio } {
     xs.sort()
     std.sys.Stdio.eprintln("  ${label}: p50=${percentile(xs.view_of(), 50)} us  p95=${percentile(xs.view_of(), 95)} us  p99=${percentile(xs.view_of(), 99)} us  min=${min_of(xs.view_of())} us")
@@ -154,6 +162,11 @@ pub fn run(seed: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost,
         present_samples.push(t.elapsed_ns() / 1000)
     }
     print_stats("present (UI frame)", mut present_samples)
+    let present_p50 = percentile(present_samples.view_of(), 50)
+    let present_min = min_of(present_samples.view_of())
+    if !bench_host_reliable(present_p50, present_min) {
+        std.sys.Stdio.eprintln("warning: host present stalls detected (p50 ${present_p50} us vs min ${present_min} us); run --bench on an idle host for reliable numbers")
+    }
 
     let cpu_ms = cpu_p50.to_f32() / 1000.0
     std.sys.Stdio.eprintln("same-run CPU baseline: full frame p50 = ${cpu_p50} us (${REFERENCE_MS / cpu_ms}x vs ${REFERENCE_MS} ms historical reference)")
