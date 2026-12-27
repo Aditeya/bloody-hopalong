@@ -1,13 +1,21 @@
 /// System appearance probe and the adaptive light/dark UI palette.
 namespace bloody_hopalong
 
-/// Native appearance probe: 1 when the desktop uses dark mode, 0 when it uses light mode.
+/// Native appearance probe and Dock icon setter.
 pub extern service ThemeProbe {
+    /// 1 when the desktop uses dark mode, 0 when it uses light mode.
     fn system_is_dark() -> i32 = "hopalong_system_is_dark";
+    /// Sets the macOS Dock icon from PNG bytes. Returns 1 on success, 0 on other targets or bad data.
+    fn set_app_icon(data: [u8]) -> i32 = "hopalong_set_app_icon";
 }
 
 pub fn system_is_dark() -> bool needs { ThemeProbe } {
     ThemeProbe.system_is_dark() != 0
+}
+
+/// Sets the running window's Dock icon from the embedded app icon PNG. Returns false when unsupported.
+pub fn apply_app_icon() -> bool needs { ThemeProbe } {
+    ThemeProbe.set_app_icon(ICON_PNG) != 0
 }
 
 pub fn system_theme() -> ui.tokens.Theme needs { ThemeProbe } {
