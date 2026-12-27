@@ -28,8 +28,6 @@ pub enum Msg {
     HoldOrbit
     NextOrbit
     PrevOrbit
-    ToggleShortcuts
-    ToggleOrbit
     DragStart { x: f32, y: f32 }
     DragEnd
     Zoom { dy: f32 }
@@ -44,6 +42,7 @@ pub enum Msg {
     SetOrbitInterval { value: f32 }
     SetHueShift { value: f32 }
     ToggleSealook
+    SelectPage { index: u64 }
     Capture
     CopyPreset
     PastePreset
@@ -58,10 +57,74 @@ pub const FRAME_NS: u64 = 16_666_667
 /// FPS overlay text refresh period in frames (2 Hz at 60 Hz).
 pub const FPS_REFRESH_FRAMES: u64 = 30
 
-/// Panel margin around the settings column, panel width, and slider width.
+/// Settings window margin, total width, and slider width inside a card row.
 pub const PANEL_MARGIN: f32 = 8.0
-pub const PANEL_W: f32 = 280.0
-pub const PANEL_SLIDER_W: f32 = 252.0
+pub const PANEL_W: f32 = 492.0
+pub const PANEL_SLIDER_W: f32 = 256.0
+
+/// Settings pages shown in the sidebar, in navigation order.
+@derive(Copy, Eq, Show)
+pub enum Page { Simulation, Orbit, Camera, Particles, Appearance, Presets, Shortcuts }
+
+pub const PAGE_COUNT: u64 = 7
+
+pub fn Page.index(p: Page) -> u64 {
+    match p {
+        .Simulation => 0
+        .Orbit => 1
+        .Camera => 2
+        .Particles => 3
+        .Appearance => 4
+        .Presets => 5
+        .Shortcuts => 6
+    }
+}
+
+pub fn Page.from_index(i: u64) -> Page {
+    if i == 1 { .Orbit }
+    else if i == 2 { .Camera }
+    else if i == 3 { .Particles }
+    else if i == 4 { .Appearance }
+    else if i == 5 { .Presets }
+    else if i == 6 { .Shortcuts }
+    else { .Simulation }
+}
+
+pub fn Page.label(p: Page) -> str {
+    match p {
+        .Simulation => "Simulation"
+        .Orbit => "Orbit"
+        .Camera => "Camera"
+        .Particles => "Particles"
+        .Appearance => "Appearance"
+        .Presets => "Presets"
+        .Shortcuts => "Shortcuts"
+    }
+}
+
+/// SF Symbol name for the sidebar item.
+pub fn Page.icon(p: Page) -> str {
+    match p {
+        .Simulation => "slider.horizontal.3"
+        .Orbit => "atom"
+        .Camera => "camera"
+        .Particles => "sparkles"
+        .Appearance => "paintpalette"
+        .Presets => "square.and.arrow.down"
+        .Shortcuts => "keyboard"
+    }
+}
+
+pub fn Page.from_label(s: str) -> Option<Page> {
+    if s == "simulation" { .Some(.Simulation) }
+    else if s == "orbit" { .Some(.Orbit) }
+    else if s == "camera" { .Some(.Camera) }
+    else if s == "particles" { .Some(.Particles) }
+    else if s == "appearance" { .Some(.Appearance) }
+    else if s == "presets" { .Some(.Presets) }
+    else if s == "shortcuts" { .Some(.Shortcuts) }
+    else { .None }
+}
 /// FPS pill geometry: top/right offset, height, minimum width, text advance and padding.
 pub const FPS_MARGIN_TOP: f32 = 10.0
 pub const FPS_MARGIN_RIGHT: f32 = 14.0
@@ -150,6 +213,7 @@ pub struct CliOptions {
     pub version: bool = false
     pub panel: bool = false
     pub sealook: bool = false
+    pub page: Option<Page> = .None
 }
 
 /// Command-line usage text printed by `--help`.
@@ -163,6 +227,8 @@ pub fn usage_text() -> str {
     out.push("  --dt F                Fixed frame step in seconds (1/60..1/20)\n")
     out.push("  --preset PATH         Load a preset text file before the first frame\n")
     out.push("  --panel               Open the settings panel at startup\n")
+    out.push("  --page NAME           Open the panel on a page: simulation, orbit, camera,\n")
+    out.push("                        particles, appearance, presets, or shortcuts\n")
     out.push("  --sealook             Start in SeaLook pet-vision color mode\n")
     out.push("  --bench               Run the benchmark and exit\n")
     out.push("  --help, -h            Print this help and exit\n")
@@ -196,6 +262,10 @@ pub fn parse_args(args: [str]) -> CliOptions {
             opts.version = true
         } else if a == "--panel" {
             opts.panel = true
+        } else if a == "--page" && i + 1 < args.len() {
+            let name = args[i + 1]
+            opts.page = Page.from_label(name)
+            i += 1
         } else if a == "--sealook" {
             opts.sealook = true
         } else if a == "--gpu" {
@@ -282,10 +352,8 @@ pub struct AppState {
     pub pending_subsets: u64
     pub pending_levels: u64
     pub pending_frames: u64
-    /// True when the Keyboard Shortcuts list is expanded.
-    pub show_shortcuts: bool
-    /// True when the advanced Orbit Parameters box is expanded.
-    pub show_orbit: bool
+    /// Active settings page in the sidebar window.
+    pub page: Page
     /// Canvas drag state for direct camera control.
     pub dragging: bool
     pub drag_x: f32
@@ -330,8 +398,7 @@ pub fn AppState.with_seed(seed: u64) -> AppState {
         pending_subsets: 0
         pending_levels: 0
         pending_frames: 0
-        show_shortcuts: false
-        show_orbit: false
+        page: Page.Simulation
         dragging: false
         drag_x: 0.0
         drag_y: 0.0
@@ -472,8 +539,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.HoldOrbit => s.sim.hold_orbit = !s.sim.hold_orbit
         Msg.NextOrbit => s.sim.next_orbit()
         Msg.PrevOrbit => s.sim.prev_orbit()
-        Msg.ToggleShortcuts => s.show_shortcuts = !s.show_shortcuts
-        Msg.ToggleOrbit => s.show_orbit = !s.show_orbit
+        Msg.SelectPage { index } => s.page = Page.from_index(index)
         Msg.ToggleFullscreen => cmds.fullscreen()
         Msg.ToggleFps => {
             s.show_fps = !s.show_fps
@@ -704,85 +770,306 @@ pub fn capture_cpu(mut s: AppState) -> bool needs { std.sys.Fs } {
     }
 }
 
-pub const SHORTCUT_ROW_H: f32 = 15.0
-
-priv fn slider_row<Msg: std.Clone>(
-    mut v: ui.View<Msg>,
-    label_key: str,
-    slider_key: str,
-    label: str,
-    value: f32,
-    value_text: str,
-    spec: ui.kit.SliderSpec,
-    theme: ui.tokens.Theme,
-    label_style: ui.StyleId,
-    value_style: ui.StyleId,
-    on_change: |f32| -> Msg,
-) {
-    v.row("${label_key}_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
-        v.text(label_key, label, label_style)
-        v.text("${label_key}_val", value_text, value_style)
-    })
-    ui.kit.slider(mut v, slider_key, "${label}: ${value_text}", value, spec, theme, on_change)
+/// Splits a `"Key  Action"` shortcut row into `(key, action)`.
+pub fn shortcut_parts(row: str) -> (str, str) {
+    let at = std.bytes.find(row, 0, row.len(), "  ")
+    if at < row.len() { (row[0..at].clone(), row[at + 2..row.len()].clone()) } else { (row.clone(), "") }
 }
 
-priv fn draw_orbit_body(
-    mut v: ui.View<Msg>,
-    op: OrbitParams,
-    formula: OrbitFormula,
-    sim_settings: SimSettings,
-    theme: ui.tokens.Theme,
-    slider_w: f32,
-    label_style: ui.StyleId,
-    value_style: ui.StyleId,
-    section_style: ui.StyleId,
-) {
-    v.text("adv_orbit", "Orbit", section_style)
-    slider_row(mut v, "interval_lbl", "orbit_interval", "Auto Change (s)", sim_settings.orbit_interval, "${format_fixed(sim_settings.orbit_interval, 1)}s",
-        ui.kit.SliderSpec { min: ORBIT_INTERVAL_MIN, max: ORBIT_INTERVAL_MAX, step: 0.5, width: slider_w }, theme, label_style, value_style,
-        |value| Msg.SetOrbitInterval { value })
-    v.row("formula_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
-        v.text("formula_lbl", "Formula", label_style)
-        v.text("formula_val", formula.label(), value_style)
+priv fn page_title_style<Msg: std.Clone>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD) })
+}
+
+priv fn row_text_styles<Msg: std.Clone>(mut v: ui.View<Msg>, p: Palette) -> (ui.StyleId, ui.StyleId) {
+    let title = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
+    let sub = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    (title, sub)
+}
+
+// ── Pages ──────────────────────────────────────────────────────────────────────
+
+priv fn page_simulation(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    let sim_settings = s.sim.settings
+    hex_section(mut v, "sec_playback", "Playback", "Live", p)
+    v.col("playback_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: hex_card_style(mut v, p) }, |mut v| {
+        let speed_shown = sim_settings.speed / 60.0
+        hex_slider_row(mut v, "speed", "Speed", format_fixed(speed_shown, 2), speed_shown,
+            ui.kit.SliderSpec { min: SPEED_MIN / 60.0, max: SPEED_MAX / 60.0, step: 0.25, width: PANEL_SLIDER_W }, p,
+            |value| Msg.SetSpeed { value })
+        hex_divider(mut v, "d_speed", p)
+        let rot_shown = (sim_settings.rotation_speed * -2000.0) / 60.0
+        hex_slider_row(mut v, "rot", "Rotation speed", format_fixed(rot_shown, 0), rot_shown,
+            ui.kit.SliderSpec { min: (ROTATION_MAX * -2000.0) / 60.0, max: (ROTATION_MIN * -2000.0) / 60.0, step: 1.0, width: PANEL_SLIDER_W }, p,
+            |value| Msg.SetRotation { value })
+        hex_divider(mut v, "d_rot", p)
+        hex_toggle_row(mut v, "paused", "Pause simulation", "Space", s.sim.paused, p, Msg.TogglePause)
+        hex_divider(mut v, "d_pause", p)
+        hex_toggle_row(mut v, "hold_orbit", "Hold orbit", "H", s.sim.hold_orbit, p, Msg.HoldOrbit)
     })
-    ui.kit.segments(mut v, "formula", ["Sqrt", "Root4", "Log"], formula.index(), slider_w, theme,
-        |index| Msg.SetFormula { index })
-    slider_row(mut v, "orbit_a_lbl", "orbit_a", "a", op.a, format_fixed(op.a, 2),
-        ui.kit.SliderSpec { min: A_RANGE_LO, max: A_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
-        |value| Msg.SetOrbitParam { which: 0, value })
-    slider_row(mut v, "orbit_b_lbl", "orbit_b", "b", op.b, format_fixed(op.b, 2),
-        ui.kit.SliderSpec { min: B_RANGE_LO, max: B_RANGE_HI, step: 0.01, width: slider_w }, theme, label_style, value_style,
-        |value| Msg.SetOrbitParam { which: 1, value })
-    slider_row(mut v, "orbit_c_lbl", "orbit_c", "c", op.c, format_fixed(op.c, 2),
-        ui.kit.SliderSpec { min: C_RANGE_LO, max: C_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
-        |value| Msg.SetOrbitParam { which: 2, value })
-    slider_row(mut v, "orbit_d_lbl", "orbit_d", "d", op.d, format_fixed(op.d, 2),
-        ui.kit.SliderSpec { min: D_RANGE_LO, max: D_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
-        |value| Msg.SetOrbitParam { which: 3, value })
-    slider_row(mut v, "orbit_e_lbl", "orbit_e", "e", op.e, format_fixed(op.e, 2),
-        ui.kit.SliderSpec { min: E_RANGE_LO, max: E_RANGE_HI, step: 0.1, width: slider_w }, theme, label_style, value_style,
-        |value| Msg.SetOrbitParam { which: 4, value })
-    v.text("adv_look", "Look", section_style)
-    slider_row(mut v, "bright_lbl", "brightness", "Brightness", sim_settings.brightness, format_fixed(sim_settings.brightness, 2),
-        ui.kit.SliderSpec { min: BRIGHTNESS_MIN, max: BRIGHTNESS_MAX, step: 0.05, width: slider_w }, theme, label_style, value_style,
-        |value| Msg.SetBrightness { value })
-    slider_row(mut v, "sat_lbl", "saturation", "Saturation", sim_settings.saturation, format_fixed(sim_settings.saturation, 2),
-        ui.kit.SliderSpec { min: SATURATION_MIN, max: SATURATION_MAX, step: 0.01, width: slider_w }, theme, label_style, value_style,
-        |value| Msg.SetSaturation { value })
-    let fog_shown = sim_settings.fog_density * 1000.0
-    slider_row(mut v, "fog_lbl", "fog", "Fog Density (x1000)", fog_shown, format_fixed(fog_shown, 1),
-        ui.kit.SliderSpec { min: FOG_MIN * 1000.0, max: FOG_MAX * 1000.0, step: 0.1, width: slider_w }, theme, label_style, value_style,
-        |value| Msg.SetFog { value: value / 1000.0 })
-    slider_row(mut v, "psize_lbl", "particle_size", "Particle Size", sim_settings.particle_scale, format_fixed(sim_settings.particle_scale, 2),
-        ui.kit.SliderSpec { min: PARTICLE_SCALE_MIN, max: PARTICLE_SCALE_MAX, step: 0.05, width: slider_w }, theme, label_style, value_style,
-        |value| Msg.SetParticleSize { value })
-    let hue_deg = sim_settings.hue_shift * 360.0
-    slider_row(mut v, "hue_lbl", "hue_shift", "Hue Shift", hue_deg, format_fov(hue_deg),
-        ui.kit.SliderSpec { min: HUE_SHIFT_MIN * 360.0, max: HUE_SHIFT_MAX * 360.0, step: 5.0, width: slider_w }, theme, label_style, value_style,
-        |value| Msg.SetHueShift { value: value / 360.0 })
+    hex_section(mut v, "sec_history", "Orbit history", "", p)
+    v.col("history_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: hex_card_style(mut v, p) }, |mut v| {
+        v.row("orbit_nav", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: v.style(ui.Style { pad: ui.Insets.all(HEX_ROW_PAD_X) }) }, |mut v| {
+            hex_button(mut v, "prev_orbit", "Previous", .Secondary, true, p, Msg.PrevOrbit)
+            hex_button(mut v, "next_orbit", "Next", .Secondary, true, p, Msg.NextOrbit)
+        })
+        hex_divider(mut v, "d_nav", p)
+        hex_caption_row(mut v, "orbit_status_row", orbit_status(s.sim), p)
+    })
+}
+
+priv fn page_orbit(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    let sim_settings = s.sim.settings
+    let op = s.sim.orbit_params
+    hex_section(mut v, "sec_orbit_shape", "Orbit shape", "", p)
+    v.col("orbit_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: hex_card_style(mut v, p) }, |mut v| {
+        hex_slider_row(mut v, "orbit_interval", "Auto change", "${format_fixed(sim_settings.orbit_interval, 1)}s", sim_settings.orbit_interval,
+            ui.kit.SliderSpec { min: ORBIT_INTERVAL_MIN, max: ORBIT_INTERVAL_MAX, step: 0.5, width: PANEL_SLIDER_W }, p,
+            |value| Msg.SetOrbitInterval { value })
+        hex_divider(mut v, "d_interval", p)
+        hex_segment_row(mut v, "formula", "Formula", s.sim.formula.label(), ["Sqrt", "Root4", "Log"], s.sim.formula.index(), p,
+            |index| Msg.SetFormula { index })
+        hex_divider(mut v, "d_formula", p)
+        hex_slider_row(mut v, "orbit_a", "Parameter a", format_fixed(op.a, 2), op.a,
+            ui.kit.SliderSpec { min: A_RANGE_LO, max: A_RANGE_HI, step: 0.1, width: PANEL_SLIDER_W }, p,
+            |value| Msg.SetOrbitParam { which: 0, value })
+        hex_divider(mut v, "d_a", p)
+        hex_slider_row(mut v, "orbit_b", "Parameter b", format_fixed(op.b, 2), op.b,
+            ui.kit.SliderSpec { min: B_RANGE_LO, max: B_RANGE_HI, step: 0.01, width: PANEL_SLIDER_W }, p,
+            |value| Msg.SetOrbitParam { which: 1, value })
+        hex_divider(mut v, "d_b", p)
+        hex_slider_row(mut v, "orbit_c", "Parameter c", format_fixed(op.c, 2), op.c,
+            ui.kit.SliderSpec { min: C_RANGE_LO, max: C_RANGE_HI, step: 0.1, width: PANEL_SLIDER_W }, p,
+            |value| Msg.SetOrbitParam { which: 2, value })
+        hex_divider(mut v, "d_c", p)
+        hex_slider_row(mut v, "orbit_d", "Parameter d", format_fixed(op.d, 2), op.d,
+            ui.kit.SliderSpec { min: D_RANGE_LO, max: D_RANGE_HI, step: 0.1, width: PANEL_SLIDER_W }, p,
+            |value| Msg.SetOrbitParam { which: 3, value })
+        hex_divider(mut v, "d_d", p)
+        hex_slider_row(mut v, "orbit_e", "Parameter e", format_fixed(op.e, 2), op.e,
+            ui.kit.SliderSpec { min: E_RANGE_LO, max: E_RANGE_HI, step: 0.1, width: PANEL_SLIDER_W }, p,
+            |value| Msg.SetOrbitParam { which: 4, value })
+    })
+    hex_section(mut v, "sec_look", "Look", "", p)
+    v.col("look_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: hex_card_style(mut v, p) }, |mut v| {
+        hex_slider_row(mut v, "brightness", "Brightness", format_fixed(sim_settings.brightness, 2), sim_settings.brightness,
+            ui.kit.SliderSpec { min: BRIGHTNESS_MIN, max: BRIGHTNESS_MAX, step: 0.05, width: PANEL_SLIDER_W }, p,
+            |value| Msg.SetBrightness { value })
+        hex_divider(mut v, "d_bright", p)
+        hex_slider_row(mut v, "saturation", "Saturation", format_fixed(sim_settings.saturation, 2), sim_settings.saturation,
+            ui.kit.SliderSpec { min: SATURATION_MIN, max: SATURATION_MAX, step: 0.01, width: PANEL_SLIDER_W }, p,
+            |value| Msg.SetSaturation { value })
+        hex_divider(mut v, "d_sat", p)
+        let fog_shown = sim_settings.fog_density * 1000.0
+        hex_slider_row(mut v, "fog", "Fog density (x1000)", format_fixed(fog_shown, 1), fog_shown,
+            ui.kit.SliderSpec { min: FOG_MIN * 1000.0, max: FOG_MAX * 1000.0, step: 0.1, width: PANEL_SLIDER_W }, p,
+            |value| Msg.SetFog { value: value / 1000.0 })
+        hex_divider(mut v, "d_fog", p)
+        hex_slider_row(mut v, "particle_size", "Particle size", format_fixed(sim_settings.particle_scale, 2), sim_settings.particle_scale,
+            ui.kit.SliderSpec { min: PARTICLE_SCALE_MIN, max: PARTICLE_SCALE_MAX, step: 0.05, width: PANEL_SLIDER_W }, p,
+            |value| Msg.SetParticleSize { value })
+        hex_divider(mut v, "d_psize", p)
+        let hue_deg = sim_settings.hue_shift * 360.0
+        hex_slider_row(mut v, "hue_shift", "Hue shift", format_fov(hue_deg), hue_deg,
+            ui.kit.SliderSpec { min: HUE_SHIFT_MIN * 360.0, max: HUE_SHIFT_MAX * 360.0, step: 5.0, width: PANEL_SLIDER_W }, p,
+            |value| Msg.SetHueShift { value: value / 360.0 })
+    })
+}
+
+priv fn page_camera(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    let sim_settings = s.sim.settings
+    hex_section(mut v, "sec_view", "View", "", p)
+    v.col("camera_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: hex_card_style(mut v, p) }, |mut v| {
+        hex_slider_row(mut v, "fov", "Field of view", format_fov(sim_settings.camera_fov), sim_settings.camera_fov,
+            ui.kit.SliderSpec { min: FOV_MIN, max: FOV_MAX, step: 1.0, width: PANEL_SLIDER_W }, p,
+            |value| Msg.SetFov { value })
+        hex_divider(mut v, "d_fov", p)
+        let lock_hint = if sim_settings.mouse_locked {
+            "Pointer is ignored. Drag or wheel works."
+        } else {
+            "Pointer and drag steer the camera."
+        }
+        hex_toggle_row(mut v, "mouse_locked", "Mouse locked", lock_hint, sim_settings.mouse_locked, p, Msg.ToggleMouseLock)
+        hex_divider(mut v, "d_lock", p)
+        let is_centered = std.f32.abs(s.sim.camera_x) < 1.0 && std.f32.abs(s.sim.camera_y) < 1.0
+        hex_toggle_row(mut v, "center_cam", "Center camera", "Drag to pan. Scroll to zoom.", is_centered, p, Msg.CenterCamera)
+    })
+}
+
+priv fn page_particles(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    let sim_settings = s.sim.settings
+    let shown_points = if s.pending_points > 0 { s.pending_points } else { sim_settings.points_per_subset }
+    let shown_subsets = if s.pending_subsets > 0 { s.pending_subsets } else { sim_settings.subset_count }
+    let shown_levels = if s.pending_levels > 0 { s.pending_levels } else { sim_settings.level_count }
+    let total = shown_points * shown_subsets * shown_levels
+    hex_stat_card(mut v, "total_card", "sparkles", format_number(total),
+        "Total particles (${shown_points} x ${shown_subsets} x ${shown_levels})", p)
+    hex_section(mut v, "sec_structure", "Structure", "", p)
+    v.col("structure_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: hex_card_style(mut v, p) }, |mut v| {
+        hex_slider_row(mut v, "points", "Points per subset", format_points_k(shown_points), shown_points.to_f32() / 1000.0,
+            ui.kit.SliderSpec { min: POINTS_MIN.to_f32() / 1000.0, max: POINTS_MAX.to_f32() / 1000.0, step: 1.0, width: PANEL_SLIDER_W }, p,
+            |value| Msg.SetPointsK { value })
+        hex_divider(mut v, "d_points", p)
+        hex_slider_row(mut v, "subsets", "Subset count", "${shown_subsets}", shown_subsets.to_f32(),
+            ui.kit.SliderSpec { min: SUBSETS_MIN.to_f32(), max: SUBSETS_MAX.to_f32(), step: 1.0, width: PANEL_SLIDER_W }, p,
+            |value| Msg.SetSubsets { value })
+        hex_divider(mut v, "d_subsets", p)
+        hex_slider_row(mut v, "levels", "Level count", "${shown_levels}", shown_levels.to_f32(),
+            ui.kit.SliderSpec { min: LEVELS_MIN.to_f32(), max: LEVELS_MAX.to_f32(), step: 1.0, width: PANEL_SLIDER_W }, p,
+            |value| Msg.SetLevels { value })
+    })
+    hex_section(mut v, "sec_rendering", "Rendering", "", p)
+    v.col("render_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: hex_card_style(mut v, p) }, |mut v| {
+        hex_toggle_row(mut v, "gpu_particles", "GPU particles", "Metal point renderer on macOS", s.gpu, p, Msg.ToggleGpu)
+        hex_divider(mut v, "d_gpu", p)
+        hex_info_row(mut v, "renderer_row", "Renderer", renderer_status(s.gpu, s.gpu_ready), p)
+    })
+}
+
+priv fn page_appearance(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    let sim_settings = s.sim.settings
+    hex_section(mut v, "sec_theme", "Theme", "", p)
+    v.col("theme_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: hex_card_style(mut v, p) }, |mut v| {
+        hex_segment_row(mut v, "theme_mode", "Mode", s.theme_mode.label(), ["System", "Dark", "Light"], s.theme_mode.index(), p,
+            |index| Msg.SetThemeMode { index })
+    })
+    hex_section(mut v, "sec_vision", "Vision", "", p)
+    v.col("vision_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: hex_card_style(mut v, p) }, |mut v| {
+        hex_toggle_row(mut v, "sealook", "SeaLook (cat/dog vision)", "Blue-violet, yellow, and gray palette", sim_settings.sealook, p, Msg.ToggleSealook)
+    })
+    hex_section(mut v, "sec_overlay", "Overlay", "", p)
+    v.col("overlay_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: hex_card_style(mut v, p) }, |mut v| {
+        hex_toggle_row(mut v, "show_fps", "Show FPS counter", "Top-right corner of the canvas", s.show_fps, p, Msg.ToggleFps)
+    })
+}
+
+priv fn page_presets(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    let (title_st, sub_st) = row_text_styles(mut v, p)
+    let row_st = v.style(ui.Style { pad: ui.Insets.all(HEX_ROW_PAD_X) })
+    hex_section(mut v, "sec_capture", "Capture", "", p)
+    v.col("capture_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: hex_card_style(mut v, p) }, |mut v| {
+        v.row("screenshot_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, justify: .SpaceBetween, align: .Center, style: row_st }, |mut v| {
+            v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                v.text("title", "Screenshot", title_st)
+                v.text("sub", "Save a clean PNG frame to hopalong.png", sub_st)
+            })
+            hex_button(mut v, "screenshot", "Save", .Primary, false, p, Msg.Capture)
+        })
+    })
+    hex_section(mut v, "sec_presets", "Presets", "hopalong-preset v1", p)
+    v.col("preset_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: hex_card_style(mut v, p) }, |mut v| {
+        v.row("preset_clip_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: row_st }, |mut v| {
+            hex_button(mut v, "copy_preset", "Copy", .Secondary, true, p, Msg.CopyPreset)
+            hex_button(mut v, "paste_preset", "Paste", .Secondary, true, p, Msg.PastePreset)
+        })
+        v.row("preset_file_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: row_st }, |mut v| {
+            hex_button(mut v, "save_preset", "Save file", .Secondary, true, p, Msg.SavePreset)
+            hex_button(mut v, "load_preset", "Load file", .Secondary, true, p, Msg.LoadPreset)
+        })
+        if s.status.len() > 0 {
+            hex_divider(mut v, "d_status", p)
+            hex_caption_row(mut v, "status_row", s.status, p)
+        }
+    })
+    hex_section(mut v, "sec_defaults", "Defaults", "", p)
+    v.col("defaults_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: hex_card_style(mut v, p) }, |mut v| {
+        v.row("reset_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, justify: .SpaceBetween, align: .Center, style: row_st }, |mut v| {
+            v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                v.text("title", "Reset defaults", title_st)
+                v.text("sub", "Restore every setting to its starting value", sub_st)
+            })
+            hex_button(mut v, "reset", "Reset", .Secondary, false, p, Msg.ResetDefaults)
+        })
+    })
+}
+
+priv fn page_shortcuts(mut v: ui.View<Msg>, p: Palette) {
+    let action_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
+    let row_st = v.style(ui.Style { pad: ui.Insets.xy(HEX_ROW_PAD_X, 5.0) })
+    hex_section(mut v, "sec_keys", "Keyboard shortcuts", "Tab toggles the panel", p)
+    v.col("keys_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: hex_card_style(mut v, p) }, |mut v| {
+        let shortcuts = shortcut_list()
+        for i in 0..shortcuts.len() {
+            let (key_text, action) = shortcut_parts(shortcuts[i])
+            v.row("shortcut_row_${i}", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, style: row_st }, |mut v| {
+                v.text("action", action, action_st)
+                hex_kbd(mut v, "keys", key_text, p)
+            })
+            if i + 1 < shortcuts.len() { hex_divider(mut v, "d_${i}", p) }
+        }
+    })
 }
 
 // ── Draw ───────────────────────────────────────────────────────────────────────
+
+priv fn draw_sidebar(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    let col_st = v.style(ui.Style { pad: ui.Insets { left: 2.0, top: 4.0, right: 2.0, bottom: 4.0 } })
+    let brand_row_st = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 4.0, right: 6.0, bottom: 12.0 } })
+    let brand_st = v.style(ui.Style { color: .Some(p.nav_active_text), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD) })
+    let ver_row_st = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 2.0 } })
+    let ver_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    v.col("sidebar", ui.Box { w: .Fixed { pt: HEX_SIDEBAR_W }, h: .Fill, gap: 2.0, style: col_st }, |mut v| {
+        v.row("brand", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center, style: brand_row_st }, |mut v| {
+            v.system_symbol("brand_icon", "atom", 18.0, 16.0, 2, ui.IconTint.Color { color: p.nav_active_text })
+            v.text("brand_name", "Hopalong", brand_st)
+        })
+        hex_nav_item(mut v, "nav_simulation", "Simulation", Page.Simulation.icon(), s.page is .Simulation, p, Msg.SelectPage { index: 0 })
+        hex_nav_item(mut v, "nav_orbit", "Orbit", Page.Orbit.icon(), s.page is .Orbit, p, Msg.SelectPage { index: 1 })
+        hex_nav_item(mut v, "nav_camera", "Camera", Page.Camera.icon(), s.page is .Camera, p, Msg.SelectPage { index: 2 })
+        hex_nav_item(mut v, "nav_particles", "Particles", Page.Particles.icon(), s.page is .Particles, p, Msg.SelectPage { index: 3 })
+        hex_nav_item(mut v, "nav_appearance", "Appearance", Page.Appearance.icon(), s.page is .Appearance, p, Msg.SelectPage { index: 4 })
+        hex_nav_item(mut v, "nav_presets", "Presets", Page.Presets.icon(), s.page is .Presets, p, Msg.SelectPage { index: 5 })
+        hex_nav_item(mut v, "nav_shortcuts", "Shortcuts", Page.Shortcuts.icon(), s.page is .Shortcuts, p, Msg.SelectPage { index: 6 })
+        v.spacer("grow", .Fill, .Fill)
+        hex_sidebar_text_button(mut v, "quit", "Quit", p, Msg.Quit)
+        v.row("version_row", ui.Box { w: .Fill, h: .Hug, style: ver_row_st }, |mut v| {
+            v.text("version", "Version ${APP_VERSION}", ver_st)
+        })
+    })
+}
+
+priv fn draw_panel(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    let panel_h = std.f32.max(s.vp_h - PANEL_MARGIN * 2.0, 160.0)
+    let holder_st = v.style(ui.Style { pad: ui.Insets.all(PANEL_MARGIN) })
+    let win_st = v.style(ui.Style {
+        bg: .Some(p.window_bg)
+        border_w: 1.0
+        border: .Some(p.window_border)
+        radius: HEX_WINDOW_RADIUS
+        pad: ui.Insets.all(HEX_PANEL_PAD)
+        shadow_blur: 28.0
+        shadow_dy: 10.0
+        shadow_alpha: p.shadow_alpha
+    })
+    let panel_st = v.style(ui.Style {
+        bg: .Some(p.panel_bg)
+        border_w: 1.0
+        border: .Some(p.panel_border)
+        radius: HEX_CARD_RADIUS
+        pad: ui.Insets { left: 16.0, top: 14.0, right: 16.0, bottom: 12.0 }
+    })
+    let title_st = page_title_style(mut v, p)
+    v.stack("panel_layer", ui.Box { w: .Fill, h: .Fill, style: holder_st }, |mut v| {
+        v.row("panel", ui.Box { w: .Fixed { pt: PANEL_W }, h: .Fixed { pt: panel_h }, gap: HEX_PANEL_GAP, style: win_st }, |mut v| {
+            draw_sidebar(s, mut v, p)
+            v.col("content", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: panel_st }, |mut v| {
+                v.row("page_header", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
+                    v.text("page_title", s.page.label(), title_st)
+                })
+                v.scroll("page_scroll", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }, |mut v| {
+                    match s.page {
+                        .Simulation => page_simulation(s, mut v, p)
+                        .Orbit => page_orbit(s, mut v, p)
+                        .Camera => page_camera(s, mut v, p)
+                        .Particles => page_particles(s, mut v, p)
+                        .Appearance => page_appearance(s, mut v, p)
+                        .Presets => page_presets(s, mut v, p)
+                        .Shortcuts => page_shortcuts(mut v, p)
+                    }
+                })
+            })
+        })
+    })
+}
 
 pub fn draw(s: AppState, mut v: ui.View<Msg>) {
     let theme = s.theme
@@ -790,13 +1077,6 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
     let bg_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 1.0)) })
     let show_settings = s.show_settings
     let show_fps = s.show_fps
-    let sim_settings = s.sim.settings
-    let camera_x = s.sim.camera_x
-    let camera_y = s.sim.camera_y
-    let shown_points = if s.pending_points > 0 { s.pending_points } else { sim_settings.points_per_subset }
-    let shown_subsets = if s.pending_subsets > 0 { s.pending_subsets } else { sim_settings.subset_count }
-    let shown_levels = if s.pending_levels > 0 { s.pending_levels } else { sim_settings.level_count }
-    let total = shown_points * shown_subsets * shown_levels
     let image = s.image
     let gpu = s.gpu
     let gpu_ready = s.gpu_ready
@@ -841,191 +1121,19 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
             }
         })
 
-        if show_settings {
-            let panel_style = v.style(ui.Style {
-                bg: .Some(p.panel_bg)
-                border_w: 1.0
-                border: .Some(p.panel_border)
-                radius: 8.0
-                pad: ui.Insets.all(14.0)
-            })
-            let title_style = v.style(ui.Style {
-                color: .Some(p.title)
-                font: ui.Font.sized(18.0, ui.FACE_BOLD)
-            })
-            let section_style = v.style(ui.Style {
-                color: .Some(p.section)
-                font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
-            })
-            let label_style = v.style(ui.Style {
-                color: .Some(p.text)
-                font: ui.Font.sized(13.0, ui.FACE_REGULAR)
-            })
-            let value_style = v.style(ui.Style {
-                color: .Some(p.text)
-                font: ui.Font.aligned(12.0, ui.FACE_MONO, .Right)
-            })
-            let divider_style = v.style(ui.Style { bg: .Some(p.panel_border) })
-            let muted_style = v.style(ui.Style {
-                color: .Some(p.muted)
-                font: ui.Font.sized(11.0, ui.FACE_REGULAR)
-            })
-            let accent_style = v.style(ui.Style {
-                color: .Some(p.section)
-                font: ui.Font.sized(11.0, ui.FACE_MONO)
-            })
-            let reset_style = v.style(ui.Style {
-                bg: .Some(p.button_bg)
-                hover_bg: .Some(p.button_hover)
-                border_w: 1.0
-                border: .Some(p.button_border)
-                radius: 4.0
-                color: .Some(p.reset)
-                font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
-            })
-            let quit_style = v.style(ui.Style {
-                bg: .Some(p.button_bg)
-                hover_bg: .Some(p.button_hover)
-                border_w: 1.0
-                border: .Some(p.button_border)
-                radius: 4.0
-                color: .Some(p.quit)
-                font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
-            })
-            let panel_h = std.f32.max(s.vp_h - PANEL_MARGIN * 2.0, 160.0)
-            let holder_style = v.style(ui.Style { pad: ui.Insets.all(PANEL_MARGIN) })
-            let slider_w = PANEL_SLIDER_W
-
-            v.stack("panel_layer", ui.Box { w: .Fill, h: .Fill, style: holder_style }, |mut v| {
-                v.col("panel", ui.Box { w: .Fixed { pt: PANEL_W }, h: .Fixed { pt: panel_h }, gap: 5.0, style: panel_style }, |mut v| {
-                    v.text("title", "Hopalong Orbits", title_style)
-                    v.rect("title_divider", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: divider_style })
-                    v.scroll("body", ui.Box { w: .Fill, h: .Fill, gap: 5.0 }, |mut v| {
-                        // ── Simulation ──
-                        v.text("sec_sim", "Simulation", section_style)
-                        let speed_shown = sim_settings.speed / 60.0
-                        slider_row(mut v, "speed_lbl", "speed", "Speed", speed_shown, format_fixed(speed_shown, 2),
-                            ui.kit.SliderSpec { min: SPEED_MIN / 60.0, max: SPEED_MAX / 60.0, step: 0.25, width: slider_w }, theme, label_style, value_style,
-                            |value| Msg.SetSpeed { value })
-                        let rot_shown = (sim_settings.rotation_speed * -2000.0) / 60.0
-                        slider_row(mut v, "rot_lbl", "rot", "Rotation Speed", rot_shown, format_fixed(rot_shown, 0),
-                            ui.kit.SliderSpec { min: (ROTATION_MAX * -2000.0) / 60.0, max: (ROTATION_MIN * -2000.0) / 60.0, step: 1.0, width: slider_w }, theme, label_style, value_style,
-                            |value| Msg.SetRotation { value })
-                        ui.kit.checkbox(mut v, "paused", "Pause Simulation (Space)",
-                            if s.sim.paused { .Checked } else { .Unchecked }, Msg.TogglePause, theme)
-                        ui.kit.checkbox(mut v, "hold_orbit", "Hold Orbit (H)",
-                            if s.sim.hold_orbit { .Checked } else { .Unchecked }, Msg.HoldOrbit, theme)
-                        v.row("orbit_nav", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }, |mut v| {
-                            v.button_box("prev_orbit", "Previous Orbit (P)", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.PrevOrbit)
-                            v.button_box("next_orbit", "Next Orbit (N)", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.NextOrbit)
-                        })
-                        v.text("orbit_status", orbit_status(s.sim), muted_style)
-
-                        // ── Advanced: orbit parameters and look (collapsed by default) ──
-                        let orbit_params_shown = s.sim.orbit_params
-                        let orbit_formula_shown = s.sim.formula
-                        ui.kit.accordion(mut v, "orbit_box", "Advanced Settings", s.show_orbit, theme, Msg.ToggleOrbit, |mut v| {
-                            draw_orbit_body(mut v, orbit_params_shown, orbit_formula_shown, sim_settings, theme, slider_w, label_style, value_style, section_style)
-                        })
-
-                        // ── Camera ──
-                        v.text("sec_cam", "Camera", section_style)
-                        slider_row(mut v, "fov_lbl", "fov", "Field of View", sim_settings.camera_fov, format_fov(sim_settings.camera_fov),
-                            ui.kit.SliderSpec { min: FOV_MIN, max: FOV_MAX, step: 1.0, width: slider_w }, theme, label_style, value_style,
-                            |value| Msg.SetFov { value })
-                        ui.kit.checkbox(mut v, "mouse_locked", "Mouse Locked",
-                            if sim_settings.mouse_locked { .Checked } else { .Unchecked },
-                            Msg.ToggleMouseLock, theme)
-                        v.text("mouse_hint", if sim_settings.mouse_locked {
-                            "Mouse lock on: pointer is ignored. Drag or wheel works."
-                        } else {
-                            "Mouse lock off: pointer and drag steer the camera."
-                        }, muted_style)
-                        let is_centered = std.f32.abs(camera_x) < 1.0 && std.f32.abs(camera_y) < 1.0
-                        ui.kit.checkbox(mut v, "center_cam", "Center Camera",
-                            if is_centered { .Checked } else { .Unchecked },
-                            Msg.CenterCamera, theme)
-                        v.text("camera_hint", "Drag to pan. Scroll to zoom.", muted_style)
-
-                        // ── Particles ──
-                        v.text("sec_particles", "Particles", section_style)
-                        slider_row(mut v, "pts_lbl", "points", "Points per Subset", shown_points.to_f32() / 1000.0, format_points_k(shown_points),
-                            ui.kit.SliderSpec { min: POINTS_MIN.to_f32() / 1000.0, max: POINTS_MAX.to_f32() / 1000.0, step: 1.0, width: slider_w }, theme, label_style, value_style,
-                            |value| Msg.SetPointsK { value })
-                        slider_row(mut v, "subsets_lbl", "subsets", "Subset Count", shown_subsets.to_f32(), "$shown_subsets",
-                            ui.kit.SliderSpec { min: SUBSETS_MIN.to_f32(), max: SUBSETS_MAX.to_f32(), step: 1.0, width: slider_w }, theme, label_style, value_style,
-                            |value| Msg.SetSubsets { value })
-                        slider_row(mut v, "levels_lbl", "levels", "Level Count", shown_levels.to_f32(), "$shown_levels",
-                            ui.kit.SliderSpec { min: LEVELS_MIN.to_f32(), max: LEVELS_MAX.to_f32(), step: 1.0, width: slider_w }, theme, label_style, value_style,
-                            |value| Msg.SetLevels { value })
-                        v.text("total", "Total: ${format_number(total)}", muted_style)
-
-                        // ── Appearance ──
-                        v.text("sec_appearance", "Appearance", section_style)
-                        v.row("theme_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
-                            v.text("theme_lbl", "Theme", label_style)
-                            v.text("theme_val", s.theme_mode.label(), value_style)
-                        })
-                        ui.kit.segments(mut v, "theme_mode", ["System", "Dark", "Light"], s.theme_mode.index(), slider_w, theme,
-                            |index| Msg.SetThemeMode { index })
-                        ui.kit.checkbox(mut v, "sealook", "SeaLook (Cat/Dog Vision)",
-                            if sim_settings.sealook { .Checked } else { .Unchecked }, Msg.ToggleSealook, theme)
-                        v.text("sealook_hint", "Dichromatic palette: blue-violet, yellow, and gray.", muted_style)
-
-                        // ── Info ──
-                        v.text("sec_info", "Info", section_style)
-                        ui.kit.checkbox(mut v, "show_fps", "Show FPS Counter",
-                            if show_fps { .Checked } else { .Unchecked }, Msg.ToggleFps, theme)
-                        ui.kit.checkbox(mut v, "gpu_particles", "GPU Particles",
-                            if gpu { .Checked } else { .Unchecked }, Msg.ToggleGpu, theme)
-                        v.text("renderer_status", renderer_status(gpu, gpu_ready), muted_style)
-
-                        // ── Actions ──
-                        v.button_box("reset", "Reset Defaults", .Fill, .Fixed { pt: 28.0 }, reset_style, Msg.ResetDefaults)
-                        v.button_box("screenshot", "Screenshot (S)", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.Capture)
-                        v.row("preset_row", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }, |mut v| {
-                            v.button_box("copy_preset", "Copy Preset", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.CopyPreset)
-                            v.button_box("paste_preset", "Paste Preset", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.PastePreset)
-                        })
-                        v.row("preset_file_row", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }, |mut v| {
-                            v.button_box("save_preset", "Save Preset", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.SavePreset)
-                            v.button_box("load_preset", "Load Preset", .Fill, .Fixed { pt: 24.0 }, reset_style, Msg.LoadPreset)
-                        })
-                        if s.status.len() > 0 {
-                            v.text("status", s.status, muted_style)
-                        }
-                        v.button_box("quit", "Quit", .Fill, .Fixed { pt: 24.0 }, quit_style, Msg.Quit)
-
-                        // ── Keyboard Shortcuts ──
-                        v.text("sec_keys", "Keyboard Shortcuts", section_style)
-                        ui.kit.checkbox(mut v, "show_shortcuts", "Show Shortcuts",
-                            if s.show_shortcuts { .Checked } else { .Unchecked }, Msg.ToggleShortcuts, theme)
-                        if s.show_shortcuts {
-                            let shortcuts = shortcut_list()
-                            let rows = (shortcuts.len() + 1) / 2
-                            for r in 0..rows {
-                                v.row("shortcut_row_${r}", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
-                                    v.text("shortcut_l_${r}", shortcuts[r], accent_style)
-                                    let ri = r + rows
-                                    let right = if ri < shortcuts.len() { shortcuts[ri] } else { "" }
-                                    v.text("shortcut_r_${r}", right, accent_style)
-                                })
-                            }
-                        }
-                    })
-                })
-            })
-        }
+        if show_settings { draw_panel(s, mut v, p) }
 
         // FPS overlay (top-right).
         if show_fps {
             let fps_style = v.style(ui.Style {
-                color: .Some(p.fps_green)
-                font: ui.Font.aligned(13.0, ui.FACE_MONO, .Center)
+                color: .Some(p.fps_text)
+                font: ui.Font.aligned(12.0, ui.FACE_MONO, .Center)
             })
             let pill_style = v.style(ui.Style {
                 bg: .Some(p.fps_bg)
-                radius: 5.0
+                border_w: 1.0
+                border: .Some(p.window_border)
+                radius: 8.0
             })
             let pill_w = fps_pill_width(fps_text.len())
             v.row("fps_row", ui.Box { w: .Fill, h: .Hug, justify: .End, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: FPS_MARGIN_TOP, right: FPS_MARGIN_RIGHT, bottom: 0.0 } }) }, |mut v| {
@@ -1059,7 +1167,8 @@ pub fn run(opts: CliOptions) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemePr
     let state = AppState.with_seed(seed)
     state.theme = first_theme
     state.theme_mode = initial_mode
-    state.show_settings = opts.panel
+    state.show_settings = opts.panel || opts.page is .Some(_)
+    if opts.page is .Some(pg) { state.page = pg }
     let start_gpu = if opts.force_cpu { false } else { opts.force_gpu || gpu_available() }
     state.gpu = start_gpu
     if opts.preset_path is .Some(path) {
@@ -1161,7 +1270,7 @@ pub fn run(opts: CliOptions) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemePr
             if refresh_orbit_status(mut state, frames) {
                 scene.invalidate()
             }
-            let kind = scene.step(state, mut sh, text)
+            let kind = scene.step_host(state, mut sh)
             let present_kind = if kind is ui.engine.FrameKind.Idle { ui.engine.FrameKind.Paint } else { kind }
             let _ = sh.present(mut scene, present_kind, true)
             // Preset clipboard actions.
@@ -1218,7 +1327,7 @@ pub fn run(opts: CliOptions) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemePr
                     state.show_fps = false
                     step_frame(mut state, 0.0, vp.w, vp.h, mut sh)
                     scene.invalidate()
-                    let clean_kind = scene.step(state, mut sh, text)
+                    let clean_kind = scene.step_host(state, mut sh)
                     let _ = sh.present(mut scene, clean_kind, true)
                     let ok = sh.screenshot(SCREENSHOT_PATH)
                     state.status = if ok { "Saved hopalong.png" } else { "Screenshot failed" }

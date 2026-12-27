@@ -1,0 +1,401 @@
+/// Hex-style monochrome control primitives: sidebar items, cards, sliders, switches,
+/// segmented pickers, buttons, chips, and section headings. Layout constants live in `app.blood`.
+namespace bloody_hopalong
+
+pub const HEX_WINDOW_RADIUS: f32 = 12.0
+pub const HEX_CARD_RADIUS: f32 = 10.0
+pub const HEX_SIDEBAR_W: f32 = 148.0
+pub const HEX_PAGE_W: f32 = 320.0
+pub const HEX_PANEL_PAD: f32 = 8.0
+pub const HEX_PANEL_GAP: f32 = 8.0
+pub const HEX_CARD_PAD: f32 = 8.0
+pub const HEX_ROW_PAD_X: f32 = 6.0
+pub const HEX_ROW_PAD_Y: f32 = 6.0
+pub const HEX_SLIDER_H: f32 = 22.0
+pub const HEX_SLIDER_THUMB: f32 = 14.0
+pub const HEX_SWITCH_W: f32 = 38.0
+pub const HEX_SWITCH_H: f32 = 22.0
+pub const HEX_SWITCH_THUMB: f32 = 16.0
+pub const HEX_BUTTON_H: f32 = 30.0
+
+@derive(Eq, Show, Copy)
+pub enum HexButtonKind { Primary, Secondary }
+
+/// Style for a rounded card container with a hairline border and 8 pt inset padding.
+pub fn hex_card_style<Msg>(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.card_bg)
+        border_w: 1.0
+        border: .Some(p.card_border)
+        radius: HEX_CARD_RADIUS
+        pad: ui.Insets.all(HEX_CARD_PAD)
+    })
+}
+
+/// Padded hero card with a leading icon tile, a large number, and a muted caption.
+pub fn hex_stat_card<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, icon: str, value: str, caption: str, p: Palette) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.card_bg)
+        border_w: 1.0
+        border: .Some(p.card_border)
+        radius: HEX_CARD_RADIUS
+        pad: ui.Insets.all(14.0)
+    })
+    let tile_st = v.style(ui.Style { bg: .Some(p.chip_bg), radius: 9.0 })
+    let val_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
+    let cap_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: st }, |mut v| {
+        v.row("tile", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: tile_st }, |mut v| {
+            v.decorative()
+            v.system_symbol("icon", icon, 20.0, 17.0, 2, ui.IconTint.Color { color: p.text })
+        })
+        v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+            v.text("value", value, val_st)
+            v.text("caption", caption, cap_st)
+        })
+    })
+}
+
+/// Section heading row: dark title on the left, muted hint on the right.
+pub fn hex_section<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, title: str, hint: str, p: Palette) {
+    let t_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let h_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
+        v.text("title", title, t_st)
+        if hint.len() > 0 { v.text("hint", hint, h_st) }
+    })
+}
+
+/// 1 pt card divider inset to match row content.
+pub fn hex_divider<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, p: Palette) {
+    let wrap_st = v.style(ui.Style { pad: ui.Insets.xy(HEX_ROW_PAD_X, 0.0) })
+    let line_st = v.style(ui.Style { bg: .Some(p.card_border) })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, style: wrap_st }, |mut v| {
+        v.decorative()
+        v.col("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line_st }, |mut v| { v.decorative() })
+    })
+}
+
+/// Row label and right-aligned mono value readout.
+pub fn hex_row_head<Msg: std.Clone>(mut v: ui.View<Msg>, label: str, value_text: str, p: Palette) {
+    let label_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
+    let val_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.aligned(11.5, ui.FACE_MONO, .Right) })
+    v.row("head", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
+        v.text("label", label, label_st)
+        v.text("value", value_text, val_st)
+    })
+}
+
+/// Monochrome slider: 4 pt capsule track, solid fill, 14 pt bordered thumb.
+pub fn hex_slider<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    value: f32,
+    spec: ui.kit.SliderSpec,
+    p: Palette,
+    on_change: |f32| -> Msg,
+) {
+    let width = spec.width
+    let ratio = ui.kit.slider_ratio(value, spec)
+    let travel = width - HEX_SLIDER_THUMB
+    let thumb_x = travel * ratio
+    let fill_w = if ratio > 0.0 { thumb_x + HEX_SLIDER_THUMB * 0.5 } else { 0.0 }
+    let pct = std.f32.round(ratio * 100.0).to_u64()
+    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: HEX_SLIDER_H } }, |mut v| {
+        let owner = v.scope_id().child("action")
+        let inc_msg = on_change(ui.kit.slider_step_by(value, 1, spec))
+        let dec_msg = on_change(ui.kit.slider_step_by(value, -1, spec))
+        let page_inc = on_change(ui.kit.slider_step_by(value, 10, spec))
+        let page_dec = on_change(ui.kit.slider_step_by(value, -10, spec))
+        let min_msg = on_change(ui.kit.slider_from_ratio(0.0, spec))
+        let max_msg = on_change(ui.kit.slider_from_ratio(1.0, spec))
+        let action_st = v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0u8)
+            bg: .Some(ui.Color.clear())
+            pad: ui.Insets.zero()
+            focus_for: owner
+        })
+        v.button_box("action", label, .Fill, .Fill, action_st, inc_msg.clone())
+        v.describe_u64(0u8, pct)
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            if ev.kind is .Cancel { return .None }
+            let span = ev.rect.w - HEX_SLIDER_THUMB
+            let r = if span > 0.0 { (ev.x - ev.rect.x - HEX_SLIDER_THUMB * 0.5) / span } else { 0.0 }
+            let next = ui.kit.slider_from_ratio(r, spec)
+            if next == value { .None } else { .Some(on_change(next)) }
+        })
+        v.on_key(.Left, ui.Mods {}, move dec_msg)
+        v.on_key(.Right, ui.Mods {}, move inc_msg)
+        v.on_key(.PageDown, ui.Mods {}, move page_dec)
+        v.on_key(.PageUp, ui.Mods {}, move page_inc)
+        v.on_key(.Home, ui.Mods {}, move min_msg)
+        v.on_key(.End, ui.Mods {}, move max_msg)
+        v.stack("visual", ui.Box.fill(), |mut v| {
+            v.decorative()
+            v.row("track_row", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
+                let track_st = v.style(ui.Style { corners: .Capsule, bg: .Some(p.slider_track), clip_children: true })
+                v.row("track", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: track_st }, |mut v| {
+                    let fill_st = v.style(ui.Style {
+                        corners: .Capsule
+                        bg: .Some(p.slider_fill)
+                        opacity: if ratio > 0.0 { 1.0 } else { 0.0 }
+                    })
+                    v.col("fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fill, style: fill_st }, |mut _v| {})
+                })
+            })
+            v.row("thumb_row", ui.Box {
+                w: .Fill, h: .Fill, align: .Center
+                style: v.style(ui.Style { pad: ui.Insets { left: thumb_x, top: 0.0, right: travel - thumb_x, bottom: 0.0 } })
+            }, |mut v| {
+                let thumb_st = v.style(ui.Style {
+                    corners: .Circle
+                    bg: .Some(p.slider_thumb)
+                    border_w: 1.0
+                    border: .Some(p.slider_thumb_border)
+                    shadow_blur: 2.0
+                    shadow_dy: 0.5
+                    shadow_alpha: 0.24
+                })
+                v.col("thumb", ui.Box { w: .Fixed { pt: HEX_SLIDER_THUMB }, h: .Fixed { pt: HEX_SLIDER_THUMB }, style: thumb_st }, |mut _v| {})
+            })
+        })
+    })
+}
+
+/// Slider row: label and value above a full-width slider, padded for hover and dividers.
+pub fn hex_slider_row<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    value_text: str,
+    value: f32,
+    spec: ui.kit.SliderSpec,
+    p: Palette,
+    on_change: |f32| -> Msg,
+) {
+    let row_st = v.style(ui.Style { pad: ui.Insets.xy(HEX_ROW_PAD_X, HEX_ROW_PAD_Y) })
+    v.col("${key}_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: row_st }, |mut v| {
+        hex_row_head(mut v, label, value_text, p)
+        hex_slider(mut v, key, "${label}: ${value_text}", value, spec, p, on_change)
+    })
+}
+
+/// Decorative capsule switch track with a sliding thumb.
+pub fn hex_switch<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, checked: bool, p: Palette) {
+    let track_bg = if checked { p.switch_on } else { p.switch_off }
+    let thumb_bg = if checked { p.switch_thumb_on } else { p.switch_thumb_off }
+    let st = v.style(ui.Style { corners: .Capsule, bg: .Some(track_bg) })
+    let left = if checked { HEX_SWITCH_W - HEX_SWITCH_THUMB - 3.0 } else { 3.0 }
+    let rail_st = v.style(ui.Style {
+        pad: ui.Insets { left, top: 3.0, right: HEX_SWITCH_W - HEX_SWITCH_THUMB - 3.0 - left, bottom: 3.0 }
+    })
+    v.stack(key, ui.Box { w: .Fixed { pt: HEX_SWITCH_W }, h: .Fixed { pt: HEX_SWITCH_H }, style: st }, |mut v| {
+        v.decorative()
+        v.col("rail", ui.Box { w: .Fill, h: .Fill, style: rail_st }, |mut v| {
+            v.decorative()
+            let th_st = v.style(ui.Style {
+                corners: .Circle
+                bg: .Some(thumb_bg)
+                shadow_blur: 2.0
+                shadow_dy: 0.5
+                shadow_alpha: 0.24
+            })
+            v.col("thumb", ui.Box { w: .Fixed { pt: HEX_SWITCH_THUMB }, h: .Fixed { pt: HEX_SWITCH_THUMB }, style: th_st }, |mut _v| {})
+        })
+    })
+}
+
+/// Toggle row: title, optional subtitle, and a switch on the right. The whole row is clickable.
+pub fn hex_toggle_row<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    subtitle: str,
+    checked: bool,
+    p: Palette,
+    move msg: Msg,
+) {
+    let title_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
+    let sub_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    let row_st = v.style(ui.Style {
+        pad: ui.Insets.xy(HEX_ROW_PAD_X, HEX_ROW_PAD_Y)
+        radius: 7.0
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.row_hover)
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, justify: .SpaceBetween, align: .Center, style: row_st }, |mut v| {
+        v.on_click(move msg)
+        v.describe(if checked { ui.CHECKED } else { 0u8 }, "")
+        v.col("labels", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+            v.text("title", title, title_st)
+            if subtitle.len() > 0 { v.text("sub", subtitle, sub_st) }
+        })
+        hex_switch(mut v, "switch", checked, p)
+    })
+}
+
+/// Non-interactive info row: title and optional subtitle, used for status lines.
+pub fn hex_info_row<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, title: str, subtitle: str, p: Palette) {
+    let title_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
+    let sub_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: v.style(ui.Style { pad: ui.Insets.xy(HEX_ROW_PAD_X, HEX_ROW_PAD_Y) }) }, |mut v| {
+        v.text("title", title, title_st)
+        if subtitle.len() > 0 { v.text("sub", subtitle, sub_st) }
+    })
+}
+
+/// Row with a muted caption, used for status lines.
+pub fn hex_caption_row<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, text: str, p: Palette) {
+    let st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { pad: ui.Insets.xy(HEX_ROW_PAD_X, HEX_ROW_PAD_Y) }) }, |mut v| {
+        v.text("text", text, st)
+    })
+}
+
+/// Hex-style push button: black primary or white bordered secondary.
+pub fn hex_button<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    kind: HexButtonKind,
+    fill: bool,
+    p: Palette,
+    move msg: Msg,
+) {
+    let primary = kind is .Primary
+    let bg = if primary { p.primary_bg } else { p.button_bg }
+    let hover = if primary { p.primary_hover } else { p.button_hover }
+    let fg = if primary { p.primary_fg } else { p.text }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(hover)
+        border_w: if primary { 0.0 } else { 1.0 }
+        border: if primary { .None } else { .Some(p.button_border) }
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 0.0)
+        color: .Some(fg)
+        font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
+    })
+    let w: ui.Sizing = if fill { .Fill } else { .Hug }
+    v.button_box(key, label, w, .Fixed { pt: HEX_BUTTON_H }, st, move msg)
+}
+
+/// Sidebar navigation item: icon and label with a soft rounded active state.
+pub fn hex_nav_item<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    icon: str,
+    selected: bool,
+    p: Palette,
+    move msg: Msg,
+) {
+    let fg = if selected { p.nav_active_text } else { p.nav_text }
+    let label_st = v.style(ui.Style {
+        color: .Some(fg)
+        font: ui.Font.sized(12.5, if selected { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+    })
+    let overlay_st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) })
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 32.0 } }, |mut v| {
+        let id = v.scope_id().child("action")
+        let action_st = v.style(ui.Style {
+            bg: .Some(if selected { p.nav_active_bg } else { ui.Color.clear() })
+            hover_bg: .Some(if selected { p.nav_active_bg } else { p.nav_hover_bg })
+            pressed_bg: .Some(p.nav_active_bg)
+            radius: 8.0
+            font: ui.Font.sized(0.0, 0u8)
+            pad: ui.Insets.zero()
+            focus_for: id
+        })
+        v.button_box("action", label, .Fill, .Fill, action_st, move msg)
+        v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        v.row("overlay", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, style: overlay_st }, |mut v| {
+            v.decorative()
+            v.system_symbol("icon", icon, 16.0, 13.0, 2, ui.IconTint.Color { color: fg })
+            v.text("label", label, label_st)
+        })
+    })
+}
+
+/// Left-aligned text-only sidebar action, used for Quit.
+pub fn hex_sidebar_text_button<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, p: Palette, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.nav_hover_bg)
+        pressed_bg: .Some(p.nav_active_bg)
+        radius: 8.0
+        pad: ui.Insets.xy(8.0, 0.0)
+        color: .Some(p.text)
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+    })
+    v.button_box(key, label, .Fill, .Fixed { pt: 30.0 }, st, move msg)
+}
+
+/// Segmented picker with a raised selected plate on a muted track.
+pub fn hex_segments<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    labels: [str],
+    choice: u64,
+    width: f32,
+    p: Palette,
+    pick: |u64| -> Msg,
+) {
+    let count = labels.len()
+    if count == 0 || width <= 4.0 { return }
+    let item_w = (width - 4.0) / count.to_f32()
+    let shell_st = v.style(ui.Style { radius: 9.0, pad: ui.Insets.xy(2.0, 2.0), bg: .Some(p.seg_bg) })
+    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 30.0 }, style: shell_st }, |mut v| {
+        v.row("items", ui.Box.fill(), |mut v| {
+            for i in 0..count {
+                let selected = i == choice
+                let st = v.style(ui.Style {
+                    bg: .Some(if selected { p.seg_selected_bg } else { ui.Color.clear() })
+                    hover_bg: .Some(if selected { p.seg_selected_bg } else { p.row_hover })
+                    border_w: if selected { 1.0 } else { 0.0 }
+                    border: if selected { .Some(p.seg_selected_border) } else { .None }
+                    radius: 7.0
+                    color: .Some(if selected { p.text } else { p.muted })
+                    font: ui.Font.aligned(12.0, if selected { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Center)
+                })
+                v.button_box("item_${i}", labels[i], .Fixed { pt: item_w }, .Fill, st, pick(i))
+                v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            }
+        })
+    })
+}
+
+/// Label and value row above a segmented picker, padded like a slider row.
+pub fn hex_segment_row<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    value_text: str,
+    labels: [str],
+    choice: u64,
+    p: Palette,
+    pick: |u64| -> Msg,
+) {
+    let row_st = v.style(ui.Style { pad: ui.Insets.xy(HEX_ROW_PAD_X, HEX_ROW_PAD_Y) })
+    v.col("${key}_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: row_st }, |mut v| {
+        hex_row_head(mut v, label, value_text, p)
+        hex_segments(mut v, key, labels, choice, PANEL_SLIDER_W, p, pick)
+    })
+}
+
+/// Monospace keyboard shortcut chip.
+pub fn hex_kbd<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, keys: str, p: Palette) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.chip_bg)
+        border_w: 1.0
+        border: .Some(p.chip_border)
+        radius: 5.0
+        pad: ui.Insets.xy(6.0, 2.0)
+    })
+    let t_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(10.5, ui.FACE_MONO) })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, style: st }, |mut v| {
+        v.text("keys", keys, t_st)
+    })
+}

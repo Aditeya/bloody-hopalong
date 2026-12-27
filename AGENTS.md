@@ -14,7 +14,8 @@ Blood package: Hopalong orbit visualizer with a portable CPU rasterizer and a ma
 - CPU splats, bands, tone map -> `raster.blood` and `sprite.blood`. Keep CPU splat radius, exposure, fog, and the `c / (1 + c)` curve aligned with the Metal shader.
 - Metal pass, masks, point size, accumulation resolution -> `ffi/gpu_mac.m` and `gpu.blood`. Accumulation is full resolution through 2M particles, half above 2M, and quarter above 4M. Mask coordinates use `scale / factor`.
 - Orbit math, history, palette, look, camera, snapshots -> `sim.blood`. Orbit shape depends only on parameters `a..e`, formula, subset count, and point count (`generate_orbit_fixed`). `install_baked` recycles empty snapshot slots.
-- Panel, controls, shortcuts, event loop, CLI parsing, theme mode -> `app.blood`. CLI entry is `main.blood`. Preset text and file I/O live in `preset.blood`. Benchmark lives in `bench.blood`.
+- Settings window pages, controls, shortcuts, event loop, CLI parsing, theme mode -> `app.blood`. CLI entry is `main.blood`. Preset text and file I/O live in `preset.blood`. Benchmark lives in `bench.blood`.
+- Settings window look, cards, sliders, switches, segmented pickers, buttons, chips -> `hex_ui.blood`. Palette roles -> `theme.blood`. Keep controls monochrome (no colored accents). The window has seven sidebar pages (`Page`); `--page NAME` opens the panel on one page for captures. Frame stepping uses `scene.step_host`; `OutlineText` measures fixed 8 pt per byte and truncates proportional labels.
 - FFI service changes -> add every symbol in `package.blood` and keep the same signature in `ffi/gpu_stub.c`. Stub compile check: `clang -std=c11 -Wall -Wextra -Werror -fsyntax-only ffi/gpu_stub.c ffi/theme_linux.c ffi/theme_windows.c`. The post-pass ABI is pinned to Blood 0.0.19 `pkg/ui/mac/ui_abi.h`.
 - Preset changes -> keep the `hopalong-preset v1` header for compatible keys. Old v1 files without `theme_mode` pin `theme`. Keep `APP_VERSION` equal to the `version` in `package.blood`.
 - Platform work -> macOS is the tested runtime. Linux and Windows stubs compile-check, and their runtime checks are tracked in GitHub issues.
@@ -34,4 +35,5 @@ Blood package: Hopalong orbit visualizer with a portable CPU rasterizer and a ma
 - Presets round-trip settings, orbit, hues, theme mode, and GPU mode. Shared presets reproduce the same points and colors across seeds.
 - CPU and GPU agree on fog ratio, brightness, and full-frame parity (`app_tests.blood`).
 - Long simulated time keeps the snapshot pool and history bounded (`sim_tests.blood`).
+- Settings pages switch by sidebar click and toggle rows flip by pointer click and `Activate`, and the panel geometry matches `panel_rect` (`app_tests.blood`).
 - Recorded benchmark numbers come from a clean `./bloody_hopalong --bench` run: `present` p50 near its ~1.2 ms minimum. A stalled host prints a warning; rerun on an idle host.

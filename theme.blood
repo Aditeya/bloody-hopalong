@@ -50,23 +50,44 @@ pub fn ThemeMode.next(m: ThemeMode) -> ThemeMode {
     ThemeMode.from_index((m.index() + 1) % 3)
 }
 
-/// Panel and overlay colors for one appearance (ported from the Rust `ThemeColors`).
+/// Neutral palette for the Hex-style settings window, controls, and FPS overlay.
 @derive(Copy)
 pub struct Palette {
+    pub window_bg: ui.Color
+    pub window_border: ui.Color
     pub panel_bg: ui.Color
     pub panel_border: ui.Color
-    pub title: ui.Color
-    pub section: ui.Color
+    pub card_bg: ui.Color
+    pub card_border: ui.Color
     pub text: ui.Color
     pub muted: ui.Color
-    pub accent: ui.Color
+    pub nav_active_bg: ui.Color
+    pub nav_hover_bg: ui.Color
+    pub nav_active_text: ui.Color
+    pub nav_text: ui.Color
+    pub primary_bg: ui.Color
+    pub primary_hover: ui.Color
+    pub primary_fg: ui.Color
     pub button_bg: ui.Color
     pub button_hover: ui.Color
     pub button_border: ui.Color
-    pub reset: ui.Color
-    pub quit: ui.Color
-    pub fps_green: ui.Color
+    pub row_hover: ui.Color
+    pub switch_on: ui.Color
+    pub switch_off: ui.Color
+    pub switch_thumb_on: ui.Color
+    pub switch_thumb_off: ui.Color
+    pub slider_track: ui.Color
+    pub slider_fill: ui.Color
+    pub slider_thumb: ui.Color
+    pub slider_thumb_border: ui.Color
+    pub chip_bg: ui.Color
+    pub chip_border: ui.Color
+    pub seg_bg: ui.Color
+    pub seg_selected_bg: ui.Color
+    pub seg_selected_border: ui.Color
     pub fps_bg: ui.Color
+    pub fps_text: ui.Color
+    pub shadow_alpha: f32
 }
 
 pub fn Palette.for_theme(theme: ui.tokens.Theme) -> Palette {
@@ -76,42 +97,84 @@ pub fn Palette.for_theme(theme: ui.tokens.Theme) -> Palette {
     }
 }
 
-/// Cosmic dark palette with deep blues.
+/// Charcoal dark palette with a near-black window and light monochrome controls.
 pub fn Palette.dark() -> Palette {
     Palette {
-        panel_bg: ui.Color.from_rgb(0x0a0a14u32, 0.88)
-        panel_border: ui.Color.from_rgb(0x464682u32, 0.45)
-        title: ui.Color.from_rgb(0xffffffu32, 1.0)
-        section: ui.Color.from_rgb(0x96aaffu32, 1.0)
-        text: ui.Color.from_rgb(0xd2d2e1u32, 1.0)
-        muted: ui.Color.from_rgb(0x82829bu32, 1.0)
-        accent: ui.Color.from_rgb(0x6478dcu32, 1.0)
-        button_bg: ui.Color.from_rgb(0x1e1e32u32, 0.85)
-        button_hover: ui.Color.from_rgb(0x2d2d4bu32, 0.9)
-        button_border: ui.Color.from_rgb(0x464682u32, 0.6)
-        reset: ui.Color.from_rgb(0xd2b43cu32, 1.0)
-        quit: ui.Color.from_rgb(0xaa4141u32, 1.0)
-        fps_green: ui.Color.from_rgb(0x50f078u32, 1.0)
-        fps_bg: ui.Color.from_rgb(0x000000u32, 0.72)
+        window_bg: ui.Color.from_rgb(0x0c0c0eu32, 1.0)
+        window_border: ui.Color.from_rgb(0x26262au32, 1.0)
+        panel_bg: ui.Color.from_rgb(0x131316u32, 1.0)
+        panel_border: ui.Color.from_rgb(0x26262au32, 1.0)
+        card_bg: ui.Color.from_rgb(0x18181bu32, 1.0)
+        card_border: ui.Color.from_rgb(0x2a2a2fu32, 1.0)
+        text: ui.Color.from_rgb(0xfafafau32, 1.0)
+        muted: ui.Color.from_rgb(0xa1a1aau32, 1.0)
+        nav_active_bg: ui.Color.from_rgb(0x232327u32, 1.0)
+        nav_hover_bg: ui.Color.from_rgb(0x1b1b1fu32, 1.0)
+        nav_active_text: ui.Color.from_rgb(0xfafafau32, 1.0)
+        nav_text: ui.Color.from_rgb(0xa1a1aau32, 1.0)
+        primary_bg: ui.Color.from_rgb(0xfafafau32, 1.0)
+        primary_hover: ui.Color.from_rgb(0xe4e4e7u32, 1.0)
+        primary_fg: ui.Color.from_rgb(0x18181bu32, 1.0)
+        button_bg: ui.Color.from_rgb(0x1f1f23u32, 1.0)
+        button_hover: ui.Color.from_rgb(0x27272bu32, 1.0)
+        button_border: ui.Color.from_rgb(0x2e2e33u32, 1.0)
+        row_hover: ui.Color.from_rgb(0x1c1c20u32, 1.0)
+        switch_on: ui.Color.from_rgb(0xfafafau32, 1.0)
+        switch_off: ui.Color.from_rgb(0x3f3f46u32, 1.0)
+        switch_thumb_on: ui.Color.from_rgb(0x18181bu32, 1.0)
+        switch_thumb_off: ui.Color.from_rgb(0xd4d4d8u32, 1.0)
+        slider_track: ui.Color.from_rgb(0x3f3f46u32, 1.0)
+        slider_fill: ui.Color.from_rgb(0xfafafau32, 1.0)
+        slider_thumb: ui.Color.from_rgb(0xfafafau32, 1.0)
+        slider_thumb_border: ui.Color.from_rgb(0x52525bu32, 1.0)
+        chip_bg: ui.Color.from_rgb(0x27272au32, 1.0)
+        chip_border: ui.Color.from_rgb(0x2e2e33u32, 1.0)
+        seg_bg: ui.Color.from_rgb(0x232327u32, 1.0)
+        seg_selected_bg: ui.Color.from_rgb(0x3f3f46u32, 1.0)
+        seg_selected_border: ui.Color.from_rgb(0x52525bu32, 1.0)
+        fps_bg: ui.Color.from_rgb(0x18181bu32, 0.94)
+        fps_text: ui.Color.from_rgb(0xfafafau32, 1.0)
+        shadow_alpha: 0.5
     }
 }
 
-/// Light palette with solid, high-contrast panels.
+/// Light palette: near-white window, white cards, black controls.
 pub fn Palette.light() -> Palette {
     Palette {
-        panel_bg: ui.Color.from_rgb(0xf5f5fau32, 0.94)
-        panel_border: ui.Color.from_rgb(0xb4b4c8u32, 0.7)
-        title: ui.Color.from_rgb(0x141423u32, 1.0)
-        section: ui.Color.from_rgb(0x324bb4u32, 1.0)
-        text: ui.Color.from_rgb(0x1e1e2du32, 1.0)
-        muted: ui.Color.from_rgb(0x646478u32, 1.0)
-        accent: ui.Color.from_rgb(0x3c5ac8u32, 1.0)
+        window_bg: ui.Color.from_rgb(0xf7f7f8u32, 1.0)
+        window_border: ui.Color.from_rgb(0xe4e4e7u32, 1.0)
+        panel_bg: ui.Color.from_rgb(0xffffffu32, 1.0)
+        panel_border: ui.Color.from_rgb(0xe5e5e5u32, 1.0)
+        card_bg: ui.Color.from_rgb(0xffffffu32, 1.0)
+        card_border: ui.Color.from_rgb(0xe8e8eau32, 1.0)
+        text: ui.Color.from_rgb(0x171717u32, 1.0)
+        muted: ui.Color.from_rgb(0x737373u32, 1.0)
+        nav_active_bg: ui.Color.from_rgb(0xebebedu32, 1.0)
+        nav_hover_bg: ui.Color.from_rgb(0xf0f0f2u32, 1.0)
+        nav_active_text: ui.Color.from_rgb(0x171717u32, 1.0)
+        nav_text: ui.Color.from_rgb(0x52525bu32, 1.0)
+        primary_bg: ui.Color.from_rgb(0x171717u32, 1.0)
+        primary_hover: ui.Color.from_rgb(0x2f2f31u32, 1.0)
+        primary_fg: ui.Color.from_rgb(0xffffffu32, 1.0)
         button_bg: ui.Color.from_rgb(0xffffffu32, 1.0)
-        button_hover: ui.Color.from_rgb(0xf0f0f5u32, 1.0)
-        button_border: ui.Color.from_rgb(0xb4b4c8u32, 0.8)
-        reset: ui.Color.from_rgb(0xb48c14u32, 1.0)
-        quit: ui.Color.from_rgb(0xa03232u32, 1.0)
-        fps_green: ui.Color.from_rgb(0x28a03cu32, 1.0)
-        fps_bg: ui.Color.from_rgb(0xffffffu32, 0.9)
+        button_hover: ui.Color.from_rgb(0xf5f5f5u32, 1.0)
+        button_border: ui.Color.from_rgb(0xe4e4e7u32, 1.0)
+        row_hover: ui.Color.from_rgb(0xf7f7f8u32, 1.0)
+        switch_on: ui.Color.from_rgb(0x171717u32, 1.0)
+        switch_off: ui.Color.from_rgb(0xe4e4e7u32, 1.0)
+        switch_thumb_on: ui.Color.from_rgb(0xffffffu32, 1.0)
+        switch_thumb_off: ui.Color.from_rgb(0xffffffu32, 1.0)
+        slider_track: ui.Color.from_rgb(0xe4e4e7u32, 1.0)
+        slider_fill: ui.Color.from_rgb(0x171717u32, 1.0)
+        slider_thumb: ui.Color.from_rgb(0xffffffu32, 1.0)
+        slider_thumb_border: ui.Color.from_rgb(0xd4d4d8u32, 1.0)
+        chip_bg: ui.Color.from_rgb(0xf4f4f5u32, 1.0)
+        chip_border: ui.Color.from_rgb(0xe4e4e7u32, 1.0)
+        seg_bg: ui.Color.from_rgb(0xf4f4f5u32, 1.0)
+        seg_selected_bg: ui.Color.from_rgb(0xffffffu32, 1.0)
+        seg_selected_border: ui.Color.from_rgb(0xe2e2e5u32, 1.0)
+        fps_bg: ui.Color.from_rgb(0xffffffu32, 0.94)
+        fps_text: ui.Color.from_rgb(0x18181bu32, 1.0)
+        shadow_alpha: 0.16
     }
 }

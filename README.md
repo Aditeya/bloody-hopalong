@@ -4,15 +4,15 @@ A real-time Barry Martin Hopalong orbit visualizer written in Blood. It is a rem
 
 ![Screenshot](assets/screenshot.webp)
 
-*Dark theme with the settings panel open and the simulation running.*
+*Dark theme with the settings window open on the Simulation page.*
 
 ![Light theme](assets/screenshot-light.webp)
 
-*Light theme with the settings panel open.*
+*Light theme on the Orbit page.*
 
 ![SeaLook pet-vision mode](assets/sealook.webp)
 
-*SeaLook mode: the same scene in the blue-violet, yellow, and gray palette that cats and dogs see.*
+*SeaLook mode on the Appearance page: the scene uses the blue-violet, yellow, and gray palette that cats and dogs see.*
 
 ## What it does
 
@@ -20,13 +20,13 @@ A real-time Barry Martin Hopalong orbit visualizer written in Blood. It is a rem
 - It replicates the orbit across depth levels and color subsets. The default configuration has 7 levels and 7 subsets, with 4000 points for each set (196,000 particles).
 - It moves all particle sets toward the camera. A set that passes the camera goes back to the far end of the tunnel.
 - It generates a new orbit each 3 seconds. Each set accepts the new orbit data when it next goes past the camera.
-- You can edit orbit parameters `a` through `e`, select the formula variant, set the automatic orbit interval, and adjust brightness, saturation, hue shift, fog density, and particle size in the collapsed Advanced Settings box.
-- SeaLook mode (`V` or the Appearance check box) restricts particle colors to the dichromatic palette that cats and dogs see: blue-violet, yellow, and muted grays. Reds, oranges, and greens become gray or brown shades.
-- You can pause the simulation, hold the current orbit, and move to the previous or next orbit. The panel shows the orbit position and the countdown to the next orbit.
-- You can follow the desktop appearance or pin the dark or light theme from the panel, the `T` key, or `--theme`.
+- You can edit orbit parameters `a` through `e`, select the formula variant, set the automatic orbit interval, and adjust brightness, saturation, hue shift, fog density, and particle size on the Orbit page.
+- SeaLook mode (`V` or the Appearance page switch) restricts particle colors to the dichromatic palette that cats and dogs see: blue-violet, yellow, and muted grays. Reds, oranges, and greens become gray or brown shades.
+- You can pause the simulation, hold the current orbit, and move to the previous or next orbit. The Simulation page shows the orbit position and the countdown to the next orbit.
+- You can follow the desktop appearance or pin the dark or light theme from the Appearance page, the `T` key, or `--theme`.
 - You can save a clean PNG screenshot and share presets through the clipboard or the `--preset` CLI option.
-- It draws the settings panel, slider value readouts, the FPS overlay, and a compact two-column shortcut list.
-- It follows the system desktop appearance by default. The settings panel uses a dark palette in dark mode and a light palette in light mode.
+- It draws a settings window in the style of the Hex desktop app: a left sidebar of pages (Simulation, Orbit, Camera, Particles, Appearance, Presets, Shortcuts), rounded cards, monochrome sliders and switches, value readouts, a key-chip shortcut list, and the FPS overlay.
+- It follows the system desktop appearance by default. The settings window uses a near-white palette in light mode and a charcoal palette in dark mode. The particle canvas stays black.
 
 ## Requirements
 
@@ -65,7 +65,8 @@ On macOS with a Metal device, the application starts in GPU mode and uses the CP
 | `--steps N` | Run N frames, then exit |
 | `--dt F` | Use the fixed frame step F seconds (clamped to 1/60..1/20) |
 | `--preset PATH` | Load a preset text file before the first frame |
-| `--panel` | Open the settings panel at startup |
+| `--panel` | Open the settings window at startup |
+| `--page NAME` | Open the settings window on a page: `simulation`, `orbit`, `camera`, `particles`, `appearance`, `presets`, or `shortcuts` |
 | `--theme MODE` | Set the theme mode: `system`, `dark`, or `light` |
 | `--sealook` | Start in SeaLook pet-vision color mode |
 | `--bench` | Run the benchmark and print percentiles and sweeps (with `--seed N`, benchmark that seed) |
@@ -80,10 +81,11 @@ Two runs with the same seed, step count, and fixed step produce identical pixels
 ./bloody_hopalong --cpu --seed 42 --steps 5 --dt 0.016 --headless-render out.png
 ```
 
-Add `--panel` to open the settings panel at startup. This is useful for headless captures:
+Add `--panel` to open the settings window at startup. Add `--page` to also select a page. This is useful for headless captures:
 
 ```sh
 ./bloody_hopalong --cpu --theme dark --panel --seed 42 --steps 10 --dt 0.016 --headless-render out.png
+./bloody_hopalong --cpu --theme light --page orbit --seed 42 --steps 10 --dt 0.016 --headless-render orbit.png
 ```
 
 The Mac host also accepts offscreen render flags:
@@ -97,7 +99,7 @@ The second command runs the host script: one pointer move, the Tab, Right, Down,
 
 ### Presets
 
-The panel has `Copy Preset`, `Paste Preset`, `Save Preset`, and `Load Preset` buttons. Save and Load use `hopalong.preset` in the working directory. The clipboard and file text has a version header and one `key=value` pair for each line:
+The Presets page has `Copy`, `Paste`, `Save file`, and `Load file` buttons. Save and Load use `hopalong.preset` in the working directory. The clipboard and file text has a version header and one `key=value` pair for each line:
 
 ```text
 hopalong-preset v1
@@ -131,7 +133,7 @@ gpu=1
 
 ### Screenshots
 
-Press `S` or click `Screenshot (S)`. The application writes `hopalong.png` and shows the result in the panel.
+Press `S` or click `Save` in the Screenshot card on the Presets page. The application writes `hopalong.png` and shows the result on the Presets page.
 
 - CPU mode encodes the clean rasterizer frame directly. The PNG has no panel, cursor, or FPS overlay.
 - GPU mode hides the panel and FPS overlay for one frame, presents it, and calls `Window.screenshot`. The host includes the window content in the PNG.
@@ -140,7 +142,7 @@ Press `S` or click `Screenshot (S)`. The application writes `hopalong.png` and s
 
 | Key | Action |
 |-----|--------|
-| Tab | Show or hide the settings panel |
+| Tab | Show or hide the settings window |
 | Space | Pause or resume the simulation (rendering and FPS stay active) |
 | Up / Down | Increase or decrease speed |
 | Left / Right | Increase or decrease rotation speed |
@@ -157,20 +159,18 @@ Press `S` or click `Screenshot (S)`. The application writes `hopalong.png` and s
 | S | Save a screenshot to `hopalong.png` |
 | Q | Quit |
 
-With mouse lock off, the pointer steers the camera. Drag on the canvas to pan the camera. The panel area ignores canvas drag events. Scroll to zoom the field of view. The panel shows a hint for the mouse lock state.
+With mouse lock off, the pointer steers the camera. Drag on the canvas to pan the camera. The settings window area ignores canvas drag events. Scroll to zoom the field of view. The Camera page shows a hint for the mouse lock state.
 
-The settings panel has these controls:
+The settings window has a sidebar of pages. Click a sidebar item to switch pages.
 
-- Speed and rotation speed sliders, with numeric value readouts
-- Pause Simulation, Hold Orbit, Previous Orbit, and Next Orbit controls, with an orbit status line (position and countdown)
-- Advanced Settings: a collapsed box with Auto Change (seconds), the formula selector, orbit parameters `a` through `e`, and Brightness, Saturation, Hue Shift, Fog Density, and Particle Size sliders
-- Field of view slider, with a numeric value readout
-- Points per subset, subset count, and level count sliders
-- Mouse Locked and Center Camera check boxes with control hints
-- Appearance: System, Dark, or Light theme selector and a SeaLook (Cat/Dog Vision) check box
-- Show FPS Counter and GPU Particles check boxes, with a renderer status line (GPU or CPU)
-- Reset Defaults, Screenshot, Copy Preset, Paste Preset, Save Preset, Load Preset, and Quit buttons
-- Keyboard Shortcuts, collapsed by default and shown as a compact two-column list
+- Simulation: Speed and Rotation speed sliders with numeric readouts; Pause simulation (`Space`) and Hold orbit (`H`) switch rows; Previous and Next orbit buttons; orbit status line with position and countdown.
+- Orbit: Auto change interval slider; Formula segmented picker (Sqrt, Root4, Log); Parameter `a` through `e` sliders; Look sliders for Brightness, Saturation, Fog density (x1000), Particle size, and Hue shift.
+- Camera: Field of view slider; Mouse locked and Center camera switch rows with hints.
+- Particles: Total particle count card; Points per subset, Subset count, and Level count sliders; GPU particles switch; renderer status line.
+- Appearance: Mode segmented picker (System, Dark, Light); SeaLook (cat/dog vision) switch; Show FPS counter switch.
+- Presets: Screenshot card with a Save button; preset buttons Copy, Paste, Save file, and Load file; action status line; Reset defaults.
+- Shortcuts: all keyboard shortcuts as action rows with key chips.
+- The sidebar has a Quit button and the version number at the bottom.
 
 ## Project files
 
@@ -181,8 +181,9 @@ The settings panel has these controls:
 | `render.blood` | View-projection uniforms and camera math |
 | `sprite.blood` | `galaxy.png` luminance sprite, sampling, and the `(2r+1)`-tap splat kernel |
 | `raster.blood` | Parallel software particle rasterizer: chunked projection, band buckets, linear fixed-point accumulation, and tone mapping |
-| `theme.blood` | System appearance probe and the light/dark UI palette |
-| `app.blood` | Event loop, CLI parsing, screenshot capture, settings panel, input messages, and FPS overlay |
+| `theme.blood` | System appearance probe and the light/dark neutral palette |
+| `hex_ui.blood` | Hex-style UI primitives: sidebar items, cards, sliders, switches, segmented pickers, buttons, and chips |
+| `app.blood` | Event loop, CLI parsing, screenshot capture, settings window pages, input messages, and FPS overlay |
 | `preset.blood` | Versioned preset text format and validated import/export |
 | `bench.blood` | Frame pipeline benchmark with percentiles and sweeps (`--bench`) |
 | `gpu.blood` | GPU particle glue: Metal post-pass FFI, shared snapshot uploads, and frame packing |
@@ -259,8 +260,8 @@ The GPU prototype sends a frame in 0–1 µs when no set wraps. Orbit points liv
 
 - On macOS, `ffi/theme_mac.m` reads `NSApp.effectiveAppearance` and reports dark or light mode.
 - The application starts with the system theme. It polls the probe each 30 frames and switches when the system appearance changes.
-- The application starts in System theme mode. Pin Dark or Light with the panel selector, the `T` key, `--theme`, or a preset.
-- The particle field stays on a black canvas in both themes. The panel, controls, and overlay use `Palette.dark()` or `Palette.light()`.
+- The application starts in System theme mode. Pin Dark or Light with the Appearance page selector, the `T` key, `--theme`, or a preset.
+- The particle field stays on a black canvas in both themes. The settings window, controls, and overlay use `Palette.dark()` or `Palette.light()`.
 - The Linux and Windows files are stubs that report dark mode. They do not read a desktop theme.
 
 ## Differences from Hopalong Visoxide
@@ -269,8 +270,8 @@ The GPU prototype sends a frame in 0–1 µs when no set wraps. Orbit points liv
 - Each particle is a 3×3 splat at 720p and a 5×5 splat at 1440p. The kernel weights are integrated from the embedded `galaxy.png` sprite at the original billboard footprint.
 - The CPU renderer uses only portable Blood code: `std.tasks` worker chunks and `std.simd` stores, with no architecture-specific intrinsics. It builds for macOS, Linux, and Windows targets.
 - The rasterizer accumulates linear light in a u16 fixed-point buffer and applies one tone curve `c / (1 + c)` for each band. The GPU path uses the same curve after linear RGBA16F accumulation.
-- The UI uses `pkg/ui` and `ui.kit` from Blood.
-- The settings panel uses a scroll area and a collapsed shortcut list.
+- The UI uses `pkg/ui` from Blood. The settings window uses custom Hex-style cards and monochrome controls in `hex_ui.blood`; it reuses the `ui.kit` slider math helpers. Layout uses host text metrics so labels match the rendered text.
+- The settings window uses a sidebar of pages and a scroll area for each page.
 - The criterion benchmark suite is not ported. `--bench` prints percentiles and sweeps instead.
 
 ## Tests
@@ -279,7 +280,7 @@ The GPU prototype sends a frame in 0–1 µs when no set wraps. Orbit points liv
 blood test
 ```
 
-The test suite has 112 tests:
+The test suite has 114 tests:
 
 - 36 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, hue, determinism, timing, reset, soak, and SeaLook tests
 - 1 camera-uniform test
@@ -288,7 +289,7 @@ The test suite has 112 tests:
 - 6 GPU glue tests
 - 6 theme tests, including theme modes
 - 1 benchmark host-reliability test
-- 48 application tests, including CLI help/version, version-manifest check, full-frame CPU/GPU parity, pacing, presets, file save/load, screenshots, determinism, look controls, theme modes, orbit status, renderer status, reset, and headless Metal frame checks for both themes, the GPU post pass, and adaptive-resolution accumulation
+- 50 application tests, including CLI help/version, version-manifest check, full-frame CPU/GPU parity, pacing, presets, file save/load, screenshots, determinism, look controls, theme modes, orbit status, renderer status, reset, page navigation and pointer controls, and headless Metal frame checks for both themes, the GPU post pass, and adaptive-resolution accumulation
 
 ## License
 
