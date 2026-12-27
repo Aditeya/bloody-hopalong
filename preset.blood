@@ -48,6 +48,7 @@ pub fn Preset.to_text(p: Preset) -> str {
     out.push("subsets=${p.settings.subset_count}\n")
     out.push("levels=${p.settings.level_count}\n")
     out.push("mouse_locked=${if p.settings.mouse_locked { "1" } else { "0" }}\n")
+    out.push("sealook=${if p.settings.sealook { "1" } else { "0" }}\n")
     out.push("brightness=${p.settings.brightness}\n")
     out.push("saturation=${p.settings.saturation}\n")
     out.push("fog=${p.settings.fog_density}\n")
@@ -140,6 +141,8 @@ pub fn Preset.from_text(text: str) -> Option<Preset> {
             p.settings.level_count = std.num.min<u64>(std.num.max<u64>(v, LEVELS_MIN), LEVELS_MAX)
         } else if key == "mouse_locked" {
             p.settings.mouse_locked = preset_bool(val) ?? return .None
+        } else if key == "sealook" {
+            p.settings.sealook = preset_bool(val) ?? return .None
         } else if key == "brightness" {
             let v = preset_f32(val) ?? return .None
             p.settings.brightness = std.f32.clamp(v, BRIGHTNESS_MIN, BRIGHTNESS_MAX)

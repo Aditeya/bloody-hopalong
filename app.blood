@@ -43,6 +43,7 @@ pub enum Msg {
     SetParticleSize { value: f32 }
     SetOrbitInterval { value: f32 }
     SetHueShift { value: f32 }
+    ToggleSealook
     Capture
     CopyPreset
     PastePreset
@@ -148,6 +149,7 @@ pub struct CliOptions {
     pub help: bool = false
     pub version: bool = false
     pub panel: bool = false
+    pub sealook: bool = false
 }
 
 /// Command-line usage text printed by `--help`.
@@ -161,6 +163,7 @@ pub fn usage_text() -> str {
     out.push("  --dt F                Fixed frame step in seconds (1/60..1/20)\n")
     out.push("  --preset PATH         Load a preset text file before the first frame\n")
     out.push("  --panel               Open the settings panel at startup\n")
+    out.push("  --sealook             Start in SeaLook pet-vision color mode\n")
     out.push("  --bench               Run the benchmark and exit\n")
     out.push("  --help, -h            Print this help and exit\n")
     out.push("  --version             Print the version and exit\n")
@@ -193,6 +196,8 @@ pub fn parse_args(args: [str]) -> CliOptions {
             opts.version = true
         } else if a == "--panel" {
             opts.panel = true
+        } else if a == "--sealook" {
+            opts.sealook = true
         } else if a == "--gpu" {
             opts.force_gpu = true
         } else if a == "--cpu" {
@@ -530,6 +535,10 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.SetParticleSize { value } => s.sim.set_particle_scale(value)
         Msg.SetOrbitInterval { value } => s.sim.set_orbit_interval(value)
         Msg.SetHueShift { value } => s.sim.set_hue_shift(value)
+        Msg.ToggleSealook => {
+            let on = !s.sim.settings.sealook
+            s.sim.set_sealook(on)
+        }
         Msg.Capture => s.capture_requested = true
         Msg.CopyPreset => s.preset_copy_requested = true
         Msg.PastePreset => s.preset_paste_requested = true
@@ -643,7 +652,7 @@ pub fn format_points_k(count: u64) -> str {
 }
 
 /// Keyboard shortcut rows shown in the panel and kept in sync with the README and key handler.
-pub fn shortcut_list() -> [str; 15] {
+pub fn shortcut_list() -> [str; 16] {
     [
         "Tab  Panel"
         "Space  Pause"
@@ -658,6 +667,7 @@ pub fn shortcut_list() -> [str; 15] {
         "F  Fullscreen"
         "G  GPU particles"
         "T  Theme mode"
+        "V  SeaLook vision"
         "S  Screenshot"
         "Q  Quit"
     ]
@@ -805,6 +815,7 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods {}, Msg.ToggleFullscreen)
         v.key(ui.KeyIn.Char { ch: 'g' }, ui.Mods {}, Msg.ToggleGpu)
         v.key(ui.KeyIn.Char { ch: 't' }, ui.Mods {}, Msg.CycleTheme)
+        v.key(ui.KeyIn.Char { ch: 'v' }, ui.Mods {}, Msg.ToggleSealook)
         v.key(ui.KeyIn.Space, ui.Mods {}, Msg.TogglePause)
         v.key(ui.KeyIn.Char { ch: 'h' }, ui.Mods {}, Msg.HoldOrbit)
         v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods {}, Msg.NextOrbit)
@@ -957,6 +968,9 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
                         })
                         ui.kit.segments(mut v, "theme_mode", ["System", "Dark", "Light"], s.theme_mode.index(), slider_w, theme,
                             |index| Msg.SetThemeMode { index })
+                        ui.kit.checkbox(mut v, "sealook", "SeaLook (Cat/Dog Vision)",
+                            if sim_settings.sealook { .Checked } else { .Unchecked }, Msg.ToggleSealook, theme)
+                        v.text("sealook_hint", "Dichromatic palette: blue-violet, yellow, and gray.", muted_style)
 
                         // ── Info ──
                         v.text("sec_info", "Info", section_style)
@@ -1057,9 +1071,12 @@ pub fn run(opts: CliOptions) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemePr
             std.sys.Stdio.eprintln("hopalong: cannot load preset '${path}'")
         }
     }
-    // An explicit --theme flag wins over the preset.
+    // Explicit CLI flags win over the preset.
     if opts.theme_mode is .Some(m) {
         apply_theme_mode(mut state, m)
+    }
+    if opts.sealook {
+        state.sim.set_sealook(true)
     }
     if state.theme_mode is .System {
         state.theme = system_theme()

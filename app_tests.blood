@@ -544,7 +544,7 @@ test "slider readouts use stable units and formats" {
 
 test "shortcut list fits the 720p panel in two columns" {
     let list = shortcut_list()
-    assert list.len() == 15
+    assert list.len() == 16
     for i in 0..list.len() {
         assert list[i].len() > 3
         for j in (i + 1)..list.len() { assert list[i] != list[j] }
@@ -561,8 +561,9 @@ test "shortcut list fits the 720p panel in two columns" {
     assert list[6] == "P  Prev orbit"
     assert list[11] == "G  GPU particles"
     assert list[12] == "T  Theme mode"
-    assert list[13] == "S  Screenshot"
-    assert list[14] == "Q  Quit"
+    assert list[13] == "V  SeaLook vision"
+    assert list[14] == "S  Screenshot"
+    assert list[15] == "Q  Quit"
 }
 
 test "pause, hold, next, and previous orbit messages" {
@@ -752,6 +753,7 @@ test "preset text round-trips and clamps invalid fields" {
     p.settings.particle_scale = 1.5
     p.settings.orbit_interval = 4.5
     p.settings.hue_shift = 0.25
+    p.settings.sealook = true
     p.hues = [0.125, 0.25, 0.5, 0.875]
     p.gpu = true
     let text = p.to_text()
@@ -771,6 +773,7 @@ test "preset text round-trips and clamps invalid fields" {
     assert q.settings.particle_scale == 1.5
     assert q.settings.orbit_interval == 4.5
     assert q.settings.hue_shift == 0.25
+    assert q.settings.sealook
     assert q.hues.len() == 4
     assert q.hues[0] == 0.125 && q.hues[1] == 0.25 && q.hues[2] == 0.5 && q.hues[3] == 0.875
     assert q.orbit_params.a == p.orbit_params.a && q.orbit_params.b == p.orbit_params.b
@@ -1238,8 +1241,11 @@ test "cli help, version, and usage text cover every flag" {
     assert std.text.contains(usage, "--dt")
     assert std.text.contains(usage, "--preset")
     assert std.text.contains(usage, "--panel")
+    assert std.text.contains(usage, "--sealook")
     let p = parse_args(["--panel"])
     assert p.panel
+    let sl = parse_args(["--sealook"])
+    assert sl.sealook
     assert std.text.contains(usage, "--bench")
     assert std.text.contains(usage, "--version")
     assert std.text.contains(usage, APP_VERSION)
@@ -1417,5 +1423,29 @@ test "gpu frame matches cpu frame for a fixed seeded scene" {
         assert c_lit_ratio > 0.05 && g_lit_ratio > 0.05
         assert overlap > 0.6
         assert cpu_lit > npix / 20u64 && gpu_lit > npix / 20u64
+    }
+}
+
+test "sealook toggle, preset, and CLI flag update particle colors" {
+    provide { std.sys.Clock.Live } {
+        let s = AppState.with_seed(75)
+        let cmds = ui.Cmds.new<Msg>()
+        let before = s.sim.particle_sets[0].cached_color
+        assert !s.sim.settings.sealook
+        update(mut s, .ToggleSealook, mut cmds)
+        assert s.sim.settings.sealook
+        let after = s.sim.particle_sets[0].cached_color
+        assert after[0] != before[0] || after[1] != before[1] || after[2] != before[2]
+        // Preset carries the mode.
+        let p = Preset.from_app(s)
+        let text = p.to_text()
+        assert std.text.contains(text, "sealook=1")
+        let loaded = Preset.from_text(text)
+        let .Some(lp) = loaded else { assert false; return }
+        assert lp.settings.sealook
+        update(mut s, .ResetDefaults, mut cmds)
+        assert !s.sim.settings.sealook
+        let cli = parse_args(["--sealook"])
+        assert cli.sealook
     }
 }

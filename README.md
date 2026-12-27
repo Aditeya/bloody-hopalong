@@ -10,6 +10,10 @@ A real-time Barry Martin Hopalong orbit visualizer written in Blood. It is a rem
 
 *Light theme with the settings panel open.*
 
+![SeaLook pet-vision mode](assets/sealook.jpg)
+
+*SeaLook mode: the same scene in the blue-violet, yellow, and gray palette that cats and dogs see.*
+
 ## What it does
 
 - It computes 2D orbits with the Hopalong equations and three formula variants (square root, fourth root, logarithm).
@@ -17,6 +21,7 @@ A real-time Barry Martin Hopalong orbit visualizer written in Blood. It is a rem
 - It moves all particle sets toward the camera. A set that passes the camera goes back to the far end of the tunnel.
 - It generates a new orbit each 3 seconds. Each set accepts the new orbit data when it next goes past the camera.
 - You can edit orbit parameters `a` through `e`, select the formula variant, set the automatic orbit interval, and adjust brightness, saturation, hue shift, fog density, and particle size in the collapsed Advanced Settings box.
+- SeaLook mode (`V` or the Appearance check box) restricts particle colors to the dichromatic palette that cats and dogs see: blue-violet, yellow, and muted grays. Reds, oranges, and greens become gray or brown shades.
 - You can pause the simulation, hold the current orbit, and move to the previous or next orbit. The panel shows the orbit position and the countdown to the next orbit.
 - You can follow the desktop appearance or pin the dark or light theme from the panel, the `T` key, or `--theme`.
 - You can save a clean PNG screenshot and share presets through the clipboard or the `--preset` CLI option.
@@ -58,6 +63,7 @@ On macOS with a Metal device, the application starts in GPU mode and uses the CP
 | `--preset PATH` | Load a preset text file before the first frame |
 | `--panel` | Open the settings panel at startup |
 | `--theme MODE` | Set the theme mode: `system`, `dark`, or `light` |
+| `--sealook` | Start in SeaLook pet-vision color mode |
 | `--bench` | Run the benchmark and print percentiles and sweeps (with `--seed N`, benchmark that seed) |
 | `--help`, `-h` | Print the option list and exit |
 | `--version` | Print the version and exit |
@@ -98,6 +104,7 @@ points=4000
 subsets=7
 levels=7
 mouse_locked=1
+sealook=0
 brightness=1
 saturation=0.8
 fog=0.001
@@ -116,7 +123,7 @@ theme_mode=dark
 gpu=1
 ```
 
-`hue_shift` is in turns (-0.5..0.5, shown as -180..180 degrees). `hues` lists one hue in [0, 1) for each subset so a shared preset reproduces the subset colors; the count must not exceed 10. Orbit shape depends only on `a`..`e`, `formula`, `subsets`, and `points`, so a shared preset reproduces the same points under different simulation seeds. `formula` is `sqrt`, `root4`, or `log`. `theme` is `dark` or `light`. `theme_mode` is `system`, `dark`, or `light`; a preset without `theme_mode` pins the theme given by `theme`. Boolean fields accept `0`, `1`, `true`, or `false`. Import rejects a bad header, syntax errors, non-finite numbers, and invalid enum text. Import clamps all numeric values to their valid ranges, and missing keys keep their default values. Use the saved file with `--preset my.preset`. An explicit `--theme` flag overrides the preset theme.
+`sealook` is `1` for the cat/dog dichromatic palette and `0` for normal colors. `hue_shift` is in turns (-0.5..0.5, shown as -180..180 degrees). `hues` lists one hue in [0, 1) for each subset so a shared preset reproduces the subset colors; the count must not exceed 10. Orbit shape depends only on `a`..`e`, `formula`, `subsets`, and `points`, so a shared preset reproduces the same points under different simulation seeds. `formula` is `sqrt`, `root4`, or `log`. `theme` is `dark` or `light`. `theme_mode` is `system`, `dark`, or `light`; a preset without `theme_mode` pins the theme given by `theme`. Boolean fields accept `0`, `1`, `true`, or `false`. Import rejects a bad header, syntax errors, non-finite numbers, and invalid enum text. Import clamps all numeric values to their valid ranges, and missing keys keep their default values. Use the saved file with `--preset my.preset`. An explicit `--theme` flag overrides the preset theme.
 
 ### Screenshots
 
@@ -142,6 +149,7 @@ Press `S` or click `Screenshot (S)`. The application writes `hopalong.png` and s
 | F | Switch fullscreen mode |
 | G | Switch GPU particle rendering on or off |
 | T | Cycle the theme mode: System, Dark, Light |
+| V | Switch SeaLook pet-vision colors on or off |
 | S | Save a screenshot to `hopalong.png` |
 | Q | Quit |
 
@@ -155,7 +163,7 @@ The settings panel has these controls:
 - Field of view slider, with a numeric value readout
 - Points per subset, subset count, and level count sliders
 - Mouse Locked and Center Camera check boxes with control hints
-- Appearance: System, Dark, or Light theme selector
+- Appearance: System, Dark, or Light theme selector and a SeaLook (Cat/Dog Vision) check box
 - Show FPS Counter and GPU Particles check boxes, with a renderer status line (GPU or CPU)
 - Reset Defaults, Screenshot, Copy Preset, Paste Preset, Save Preset, Load Preset, and Quit buttons
 - Keyboard Shortcuts, collapsed by default and shown as a compact two-column list
@@ -267,16 +275,16 @@ The GPU prototype sends a frame in 0–1 µs when no set wraps. Orbit points liv
 blood test
 ```
 
-The test suite has 110 tests:
+The test suite has 112 tests:
 
-- 35 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, hue, determinism, timing, reset, and simulated-time soak tests
+- 36 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, hue, determinism, timing, reset, soak, and SeaLook tests
 - 1 camera-uniform test
 - 8 rasterizer tests, including tone mapping, bucket equality, and particle size scaling
 - 6 sprite tests
 - 6 GPU glue tests
 - 6 theme tests, including theme modes
 - 1 benchmark host-reliability test
-- 47 application tests, including CLI help/version, version-manifest check, full-frame CPU/GPU parity, pacing, presets, file save/load, screenshots, determinism, look controls, theme modes, orbit status, renderer status, reset, and headless Metal frame checks for both themes, the GPU post pass, and adaptive-resolution accumulation
+- 48 application tests, including CLI help/version, version-manifest check, full-frame CPU/GPU parity, pacing, presets, file save/load, screenshots, determinism, look controls, theme modes, orbit status, renderer status, reset, and headless Metal frame checks for both themes, the GPU post pass, and adaptive-resolution accumulation
 
 ## License
 
