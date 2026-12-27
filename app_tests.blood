@@ -1237,6 +1237,9 @@ test "cli help, version, and usage text cover every flag" {
     assert std.text.contains(usage, "--steps")
     assert std.text.contains(usage, "--dt")
     assert std.text.contains(usage, "--preset")
+    assert std.text.contains(usage, "--panel")
+    let p = parse_args(["--panel"])
+    assert p.panel
     assert std.text.contains(usage, "--bench")
     assert std.text.contains(usage, "--version")
     assert std.text.contains(usage, APP_VERSION)

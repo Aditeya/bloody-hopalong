@@ -138,6 +138,25 @@ On current code with deterministic orbit shape, a headless 2560×1440 comparison
 
 The automated test `gpu frame matches cpu frame for a fixed seeded scene` compares a frozen 196k scene at 640×360 and asserts a mean channel difference below 18 levels and lit overlap above 60% (observed 13.2 levels and 87.4%). The 2560×1440 CPU and GPU PNGs were also compared by eye: they show the same orbit pattern, colors, particle positions, soft halo, and brightness.
 
+## Rust reference benchmark
+
+The original Rust Hopalong Visoxide repository has a Criterion suite (`cargo bench --bench sim_perf`). Upstream `master` no longer compiles that bench because `build_instances_into` was removed without a bench update, so the run used commit `3395d72`, the last commit where it builds. The run used a 1 s warm-up, 2 s measurement, 20 samples on the same M1 Pro:
+
+| Benchmark | Mean | Covers |
+|-----------|------|--------|
+| `generate_orbit` small 1×1,000 | 12.87 µs | Orbit generation |
+| `generate_orbit` medium 5×4,000 | 256.9 µs | Orbit generation |
+| `generate_orbit` large 10×10,000 | 1.311 ms | Orbit generation |
+| `build_instances` default 196k | 505.6 µs | CPU instance packing |
+| `build_instances` small 9k | 23.43 µs | CPU instance packing |
+| `sim_update` single step 196k | 3.31 µs | Simulation step |
+| `sim_update` 60 frames 196k | 5.88 µs | Simulation step |
+| `hsv_to_rgba` 12 conversions | 54.2 ns | Color conversion |
+| `full_rebuild` default 196k | 375.6 µs | Orbit + set rebuild |
+| `full_rebuild` small 9k | 42.15 µs | Orbit + set rebuild |
+
+This suite does not measure GPU or CPU frame rendering, so its numbers do not compare directly with the Blood frame tables above.
+
 ## Limits of this evidence
 
 - No measurement can show absolute optimality. These numbers are measured lower bounds for this pipeline on this machine.
