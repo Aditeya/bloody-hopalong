@@ -17,6 +17,8 @@ pub const HEX_SWITCH_W: f32 = 38.0
 pub const HEX_SWITCH_H: f32 = 22.0
 pub const HEX_SWITCH_THUMB: f32 = 16.0
 pub const HEX_BUTTON_H: f32 = 30.0
+/// Vertical button padding that centers a 12.5 pt label (about 15.4 pt line) in a 30 pt button.
+pub const HEX_BUTTON_PAD_Y: f32 = 7.3
 
 @derive(Eq, Show, Copy)
 pub enum HexButtonKind { Primary, Secondary }
@@ -274,7 +276,7 @@ pub fn hex_button<Msg: std.Clone>(
         border_w: if primary { 0.0 } else { 1.0 }
         border: if primary { .None } else { .Some(p.button_border) }
         radius: 8.0
-        pad: ui.Insets.xy(12.0, 0.0)
+        pad: ui.Insets.xy(12.0, HEX_BUTTON_PAD_Y)
         color: .Some(fg)
         font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
     })
@@ -326,7 +328,7 @@ pub fn hex_sidebar_text_button<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, la
         hover_bg: .Some(p.nav_hover_bg)
         pressed_bg: .Some(p.nav_active_bg)
         radius: 8.0
-        pad: ui.Insets.xy(8.0, 0.0)
+        pad: ui.Insets.xy(8.0, HEX_BUTTON_PAD_Y)
         color: .Some(p.text)
         font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
     })
@@ -357,6 +359,7 @@ pub fn hex_segments<Msg: std.Clone>(
                     border_w: if selected { 1.0 } else { 0.0 }
                     border: if selected { .Some(p.seg_selected_border) } else { .None }
                     radius: 7.0
+                    pad: ui.Insets.xy(6.0, 5.6)
                     color: .Some(if selected { p.text } else { p.muted })
                     font: ui.Font.aligned(12.0, if selected { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Center)
                 })
