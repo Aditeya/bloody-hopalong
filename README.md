@@ -191,7 +191,7 @@ The settings panel has these controls:
 
 ## Performance
 
-The benchmark measures 2560×1440 frames on an Apple M1 Pro with 10 workers on macOS 27.2.1, Blood 0.0.19, commit `927463f`:
+The benchmark measures 2560×1440 frames on an Apple M1 Pro with 10 workers on macOS 27.2.1, Blood 0.0.19, commit `a9edc4b`:
 
 ```sh
 blood build && ./bloody_hopalong --bench
@@ -201,32 +201,31 @@ The main sections use 101 warmed frames. The GPU sweep uses 31 samples for each 
 
 | Stage | p50 | p95 | p99 | Minimum |
 |-------|-----|-----|-----|---------|
-| CPU render (project + splat, 196k) | 4779 | 5502 | 5658 | 4568 |
-| CPU clear + tone map (0 particles) | 1283 | 1328 | 1340 | 1233 |
-| CPU upload (`replace_image`) | 937 | 1217 | 1298 | 898 |
-| CPU present (UI frame) | 1225 | 2155 | 2688 | 1156 |
-| CPU full frame (196k) | 9552 | 12336 | 12754 | 7848 |
-| CPU floor frame (0 particles) | 4183 | 4688 | 4970 | 3910 |
+| CPU render (project + splat, 196k) | 4795 | 5598 | 6133 | 4241 |
+| CPU clear + tone map (0 particles) | 1451 | 2553 | 3105 | 1256 |
+| CPU upload (`replace_image`) | 1043 | 1276 | 1371 | 909 |
+| CPU present (UI frame) | 1244 | 2323 | 3801 | 1152 |
+| CPU full frame (196k) | 10061 | 14748 | 17497 | 8109 |
+| CPU floor frame (0 particles) | 5598 | 8786 | 9147 | 4561 |
 | GPU send (pack + upload) | 0 | 0 | 1 | 0 |
-| GPU full frame (196k) | 1347 | 1772 | 2059 | 1295 |
+| GPU full frame (196k) | 1340 | 2557 | 3017 | 1283 |
 
 GPU particle sweep (full frame, p50 / p95):
 
 | Particles | Sets × points | p50 (µs) | p95 (µs) | GPU pass (µs, last frame) |
-|-----------|---------------|----------|----------|-------------------|
-| 196,000 | 7 × 7 × 4,000 | 1359 | 1414 | 1051 |
-| 490,000 | 7 × 7 × 10,000 | 2135 | 2835 | 1784 |
-| 980,000 | 7 × 7 × 20,000 | 4253 | 4677 | 3894 |
-| 2,450,000 | 7 × 7 × 50,000 | 4895 | 5352 | 4426 |
-| 5,000,000 (UI maximum) | 10 × 10 × 50,000 | 5952 | 6478 | 5453 |
+|-----------|---------------|----------|----------|---------------------------|
+| 196,000 | 7 × 7 × 4,000 | 1421 | 2556 | 1077 |
+| 490,000 | 7 × 7 × 10,000 | 2575 | 3765 | 2083 |
+| 980,000 | 7 × 7 × 20,000 | 5337 | 6279 | 4399 |
+| 2,450,000 | 7 × 7 × 50,000 | 7168 | 7709 | 6613 |
+| 5,000,000 (UI maximum) | 10 × 10 × 50,000 | 8127 | 10282 | 7132 |
 
-- The same-run CPU baseline is 9552 µs. The 196k GPU frame is 7.09× faster than that baseline.
-- Both the 2,450,000-particle and 5,000,000-particle GPU frames have p95 below the 16.7 ms period of a 60 Hz display.
-- CPU band sweep at 196k (render only): 10 bands = 6727 µs, 20 bands = 4821 µs, 40 bands = 5208 µs. The renderer derives the default band count from the worker count (2 bands for each worker).
-- Write bandwidth for a 64 MiB fill was 33.0 GB/s in this recorded run.
+- The same-run CPU baseline is 10061 µs. The 196k GPU frame is 7.51× faster than that baseline.
+- Both the 2,450,000-particle and 5,000,000-particle GPU frames have p95 below the 16.7 ms period of a 60 Hz display (7.7 ms and 10.3 ms).
+- CPU band sweep at 196k (render only): 10 bands = 6235 µs, 20 bands = 5316 µs, 40 bands = 5397 µs. The renderer derives the default band count from the worker count (2 bands for each worker).
+- Write bandwidth for a 64 MiB fill was 24.0 GB/s in this recorded run.
 - A 1000× gain needs 13.4 µs per frame. That frame write alone needs 1100 GB/s of memory bandwidth. [docs/performance.md](docs/performance.md) has the stage measurements, the lower bounds, and the reproducibility steps.
-
-This recorded run predates the deterministic-orbit change (`#48`), which only changes the initial subset offsets and keeps the renderer path unchanged. A clean re-run on later `main` was blocked by persistent host `present` stalls (p50 7.5–15 ms against a 1.2 ms minimum, while minimum GPU frames stayed about 1.3 ms). A headless 2560×1440 CPU/GPU comparison on current `main` with the same seed and steps measured a mean absolute channel difference of 4.87 levels, lit-pixel ratios of 28.91% (CPU) and 28.75% (GPU), 90.1% overlap, and a brightness ratio of 0.971.
+- A headless 2560×1440 CPU/GPU comparison on the same code with `--seed 42 --steps 3 --dt 0.016` measured a mean absolute channel difference of 4.87 levels, lit-pixel ratios of 28.91% (CPU) and 28.75% (GPU), 90.1% overlap, and a brightness ratio of 0.971.
 
 The GPU prototype sends a frame in 0–1 µs when no set wraps. Orbit points live in shared Metal buffer slots, and each unique snapshot subset uploads one time. The GPU draws one point primitive for each particle and uses an RGBA16F accumulation texture at full resolution up to 2M particles, half resolution above 2M, and quarter resolution above 4M; the composite pass upsamples it with the linear sampler. The whole 128 px galaxy sprite is filtered 4× to 32×32, and the shader maps the same central sprite region as the CPU kernel, so the soft halo and crisp core stay consistent between the two paths.
 

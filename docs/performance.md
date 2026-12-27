@@ -5,7 +5,7 @@
 - Target: one app frame at 1280×720 points on a 2× display. That is 2560×1440 device pixels and 14,745,600 bytes per RGBA8 frame.
 - Default scene: 196,000 particles (7 levels × 7 subsets × 4000 points).
 - Machine: Apple M1 Pro (8 performance cores and 2 efficiency cores, 10 workers), macOS 27.2.1, Blood 0.0.19 release build, headless Metal host.
-- Code commit: `927463f`.
+- Code commit: `a9edc4b`.
 - Command: `blood build && ./bloody_hopalong --bench`.
 - Samples: 101 warmed frames for the main sections, 31 samples for each GPU sweep point and CPU band count.
 - Reference: 13.4 ms per frame (240 frames in 3.2 s, headless scripted run, before the parallel renderer).
@@ -16,18 +16,19 @@ Times are in microseconds.
 
 | Stage | p50 | p95 | p99 | Minimum |
 |-------|-----|-----|-----|---------|
-| CPU render (project + splat, 196k) | 4779 | 5502 | 5658 | 4568 |
-| CPU clear + tone map (0 particles) | 1283 | 1328 | 1340 | 1233 |
-| CPU upload (`replace_image`) | 937 | 1217 | 1298 | 898 |
-| CPU present (UI frame) | 1225 | 2155 | 2688 | 1156 |
-| CPU full frame (196k) | 9552 | 12336 | 12754 | 7848 |
-| CPU floor frame (0 particles) | 4183 | 4688 | 4970 | 3910 |
+| CPU render (project + splat, 196k) | 4795 | 5598 | 6133 | 4241 |
+| CPU clear + tone map (0 particles) | 1451 | 2553 | 3105 | 1256 |
+| CPU upload (`replace_image`) | 1043 | 1276 | 1371 | 909 |
+| CPU present (UI frame) | 1244 | 2323 | 3801 | 1152 |
+| CPU full frame (196k) | 10061 | 14748 | 17497 | 8109 |
+| CPU floor frame (0 particles) | 5598 | 8786 | 9147 | 4561 |
 | GPU send (pack + upload) | 0 | 0 | 1 | 0 |
-| GPU full frame (196k) | 1347 | 1772 | 2059 | 1295 |
+| GPU full frame (196k) | 1340 | 2557 | 3017 | 1283 |
 
-- Same-run CPU baseline: full frame p50 = 9552 µs (1.40× faster than the 13.4 ms reference).
-- The 196k GPU frame is 7.09× faster than the same-run CPU full frame (9552 µs / 1347 µs).
-- Write bandwidth: 33.0 GB/s for a 64 MiB fill with 16-byte stores on all workers.
+- Same-run CPU baseline: full frame p50 = 10061 µs (1.33× faster than the 13.4 ms reference).
+- The 196k GPU frame is 7.51× faster than the same-run CPU full frame (10061 µs / 1340 µs).
+- Write bandwidth: 24.0 GB/s for a 64 MiB fill with 16-byte stores on all workers.
+- Host condition check: `present` p50 = 1244 µs, close to its 1152 µs minimum, so this run is clean.
 
 ### CPU band sweep
 
@@ -35,9 +36,9 @@ Render only, 196,000 particles, 31 samples:
 
 | Band count | p50 (µs) | p95 (µs) |
 |------------|----------|----------|
-| 10 | 6727 | 7046 |
-| 20 | 4821 | 5398 |
-| 40 | 5208 | 9499 |
+| 10 | 6235 | 7320 |
+| 20 | 5316 | 6583 |
+| 40 | 5397 | 6388 |
 
 The default band count is two bands for each worker (20 bands on 10 workers).
 
@@ -46,14 +47,14 @@ The default band count is two bands for each worker (20 bands on 10 workers).
 Full frame (send + scene step + present), 31 samples. `gpu-pass` is the last frame's command-buffer time from `MTLCommandBuffer.GPUEndTime - GPUStartTime`.
 
 | Particles | Sets × points | p50 (µs) | p95 (µs) | p99 (µs) | GPU pass (µs, last frame) |
-|-----------|---------------|----------|----------|----------|-------------------|
-| 196,000 | 7 × 7 × 4,000 | 1359 | 1414 | 1431 | 1051 |
-| 490,000 | 7 × 7 × 10,000 | 2135 | 2835 | 2840 | 1784 |
-| 980,000 | 7 × 7 × 20,000 | 4253 | 4677 | 4849 | 3894 |
-| 2,450,000 | 7 × 7 × 50,000 | 4895 | 5352 | 5385 | 4426 |
-| 5,000,000 (UI maximum) | 10 × 10 × 50,000 | 5952 | 6478 | 6577 | 5453 |
+|-----------|---------------|----------|----------|----------|---------------------------|
+| 196,000 | 7 × 7 × 4,000 | 1421 | 2556 | 2918 | 1077 |
+| 490,000 | 7 × 7 × 10,000 | 2575 | 3765 | 3995 | 2083 |
+| 980,000 | 7 × 7 × 20,000 | 5337 | 6279 | 6367 | 4399 |
+| 2,450,000 | 7 × 7 × 50,000 | 7168 | 7709 | 7912 | 6613 |
+| 5,000,000 (UI maximum) | 10 × 10 × 50,000 | 8127 | 10282 | 10335 | 7132 |
 
-Both the 2.45M and 5M frames have p95 below the 16.7 ms period of a 60 Hz display.
+Both the 2.45M and 5M frames have p95 below the 16.7 ms period of a 60 Hz display (7.7 ms and 10.3 ms).
 
 ## Changes that gave the speedup
 
@@ -67,27 +68,27 @@ Both the 2.45M and 5M frames have p95 below the 16.7 ms period of a 60 Hz displa
 8. GPU draws: the renderer draws one point primitive for each particle for each set. The vertex shader sets the point size, converts sRGB color and fog once for each vertex, and culls behind-camera and faint particles. This cuts vertex count and vertex output by 4× compared with the old four-vertex billboards.
 9. GPU setup: the shader library and both pipelines compile during `prewarm`, before the first visible frame. Metadata uses a four-slot buffer ring.
 10. CPU allocation: pixel, splat, bucket, and accumulation buffers use bulk allocation (`Vec.zeroed_u8`, `Vec.filled`) instead of one push for each element.
-11. UI scene reuse: the loop presents the same scene while only the frame texture changes. The FPS text refreshes at 2 Hz, and frame pacing uses an absolute 60 Hz deadline.
+11. UI scene reuse: the loop presents the same scene while only the frame texture changes. The FPS text refreshes at 2 Hz, the orbit countdown from the panel refreshes at 4 Hz, and frame pacing uses an absolute 60 Hz deadline.
 
 ## Why a 1000× gain is not possible
 
 The 1000× target is 13.4 µs per frame, or about 74,600 frames per second.
 
-- Memory write bound: one 14.7 MB frame in 13.4 µs needs 1100 GB/s. Measured byte-store bandwidth is 33.0 GB/s in the recorded run. This count covers one write of the frame only. The upload and the present add more memory traffic.
+- Memory write bound: one 14.7 MB frame in 13.4 µs needs 1100 GB/s. Measured byte-store bandwidth is 24.0 GB/s in the recorded run. This count covers one write of the frame only. The upload and the present add more memory traffic.
 - Per particle bound: 13.4 µs / 196,000 particles = 68 ps per particle. At 3.5 GHz, that is 0.24 cycles per particle. To read only the 8-byte orbit points (1.57 MB) in 13.4 µs needs 117 GB/s.
 - Per pixel bound: 3.69M pixels in 13.4 µs = 275 pixels per nanosecond.
-- Measured pipeline floor: a frame with zero particles has a p50 of 4.2 ms (clear, tone map, upload, present, and loop). The best possible speedup for this pipeline is about 3.2×.
+- Measured pipeline floor: a frame with zero particles has a p50 of 5.6 ms (clear, tone map, upload, present, and loop). The best possible speedup for this pipeline is about 2.4×.
 - Display bound: a 60 Hz display shows one frame each 16.7 ms.
 
 ## The remaining floor
 
 For the CPU path:
 
-- Full frame (9.55 ms) = floor frame (4.18 ms) + particle render (4.78 ms) minus overlap in the share of upload and scene step.
+- Full frame (10.06 ms) = floor frame (5.60 ms) + particle render (4.80 ms) minus overlap in the share of upload and scene step.
 - The floor has these parts:
-  - Upload: 0.94 ms to copy 14.7 MB into a Metal texture ring.
-  - Present: 1.23 ms for the host GPU draw and fence.
-  - Clear and tone map: 1.28 ms for a frame with zero particles.
+  - Upload: 1.04 ms to copy 14.7 MB into a Metal texture ring.
+  - Present: 1.24 ms for the host GPU draw and fence.
+  - Clear and tone map: 1.45 ms for a frame with zero particles.
   - Loop and scene step: the rest.
 - The upload and the present are calls inside the `pkg/ui` host. The app cannot show a new frame without them.
 - The renderer has two parallel phases. Projection does about 30 floating-point operations for each particle. At 1440p, the splat kernel has 25 taps for each particle (4.9M taps per frame), and each tap adds three u16 channels.
@@ -107,7 +108,7 @@ The prototype (`./bloody_hopalong --bench` prints the GPU sections) draws partic
 
 ## CPU/GPU visual parity
 
-On current `main` with deterministic orbit shape, a headless 2560×1440 comparison used the same `--seed 42 --steps 3 --dt 0.016` command for `--cpu` and `--gpu`:
+On current code with deterministic orbit shape, a headless 2560×1440 comparison used the same `--seed 42 --steps 3 --dt 0.016` command for `--cpu` and `--gpu`:
 
 | Metric | CPU | GPU |
 |--------|-----|-----|
@@ -118,12 +119,9 @@ On current `main` with deterministic orbit shape, a headless 2560×1440 comparis
 
 The automated test `gpu frame matches cpu frame for a fixed seeded scene` compares a frozen 196k scene at 640×360 and asserts a mean channel difference below 18 levels and lit overlap above 60% (observed 13.2 levels and 87.4%).
 
-## Reproducibility of the recorded run
-
-The recorded run is from code commit `927463f` (merged as `944f86c`). Later commits add deterministic orbit shape, look controls, and preset file support; the renderer path is unchanged. Re-runs on later `main` during this session could not be recorded cleanly because the shared host stalled `present` (p50 7.5–15 ms against a 1.2 ms minimum) while the minimum GPU frames stayed about 1.3 ms. Run `./bloody_hopalong --bench` on an idle machine to refresh the numbers.
-
 ## Limits of this evidence
 
 - No measurement can show absolute optimality. These numbers are measured lower bounds for this pipeline on this machine.
 - Frame times vary with CPU frequency, GPU frequency, and background load. The benchmark prints p50, p95, p99, and minimum for each stage.
 - Vertex and fragment time are not separated with Metal timestamps. The benchmark prints the full command-buffer GPU time as `gpu-pass` for each sweep point, and the frame time includes it.
+- When the shared host is busy, `present` p50 rises far above its ~1.2 ms minimum and all frame times become unreliable. Check the `present` p50 before you record a run.
