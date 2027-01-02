@@ -13,3 +13,5 @@ hopalong.preset
 *.preset
 .DS_Store
 *.dSYM/
+
+/Bloody Hopalong.app/
