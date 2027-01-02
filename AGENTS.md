@@ -11,7 +11,7 @@ Blood package: Hopalong orbit visualizer with a portable CPU rasterizer and a ma
 
 ## Routing: open the file when the task touches it
 
-- CPU splats, bands, tone map -> `raster.blood` and `sprite.blood`. Keep CPU splat radius, exposure, fog, and the `c / (1 + c)` curve aligned with the Metal shader.
+- CPU splats, bands, tone map -> `raster.blood` and `sprite.blood`. Keep CPU splat radius, exposure, fog, and the `c / (1 + c)` curve aligned with the Metal shader. Projection chunks group their visible splats into per-band slices in the slot header; band workers read only their own slice. The 5x5 kernel uses 16-lane u16 SIMD row adds over padded rows (`row_stride = rw*3 + 16`); other radii use the scalar loop. Keep `@overflow(wrap)` on `Rasterizer.render`, keep saturation inline (`min<u32>`, not `std.u16.saturating_add`, which is an out-of-line call), and keep the SIMD/scalar test bit-exact.
 - Metal pass, masks, point size, accumulation resolution -> `ffi/gpu_mac.m` and `gpu.blood`. Accumulation is full resolution through 2M particles, half above 2M, and quarter above 4M. Mask coordinates use `scale / factor`.
 - Orbit math, history, palette, look, camera, snapshots -> `sim.blood`. Orbit shape depends only on parameters `a..e`, formula, subset count, and point count (`generate_orbit_fixed`). `install_baked` recycles empty snapshot slots.
 - Settings window pages, controls, shortcuts, event loop, CLI parsing, theme mode -> `app.blood`. CLI entry is `main.blood`. Preset text and file I/O live in `preset.blood`. Benchmark lives in `bench.blood`.
@@ -35,5 +35,7 @@ Blood package: Hopalong orbit visualizer with a portable CPU rasterizer and a ma
 - Presets round-trip settings, orbit, hues, theme mode, and GPU mode. Shared presets reproduce the same points and colors across seeds.
 - CPU and GPU agree on fog ratio, brightness, and full-frame parity (`app_tests.blood`).
 - Long simulated time keeps the snapshot pool and history bounded (`sim_tests.blood`).
+- The 5x5 SIMD row path matches the scalar splat path pixel for pixel at 2560x1440 (`raster_tests.blood`).
+- GPU metadata carries linear light times exposure, and the vertex shader fog uses the two-Newton fast distance; CPU/GPU parity stays within the test thresholds (`app_tests.blood`, `docs/performance.md`).
 - Settings pages switch by sidebar click and toggle rows flip by pointer click and `Activate`, and the panel geometry matches `panel_rect` (`app_tests.blood`).
 - Recorded benchmark numbers come from a clean `./bloody_hopalong --bench` run: `present` p50 near its ~1.2 ms minimum. A stalled host prints a warning; rerun on an idle host.
