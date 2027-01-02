@@ -15,6 +15,8 @@ pub extern service GpuParticles {
     fn set_points(set_index: u64, points: [f32], points_per_subset: u64) -> i32 = "hopalong_gpu_set_points";
     fn frame(meta: [f32], view_proj: [f32], camera: [f32], sprite_size: f32, fog_density: f32,
              particle_scale: f32, panel_rect: [f32], fps_rect: [f32], enabled: i32) -> i32 = "hopalong_gpu_frame";
+    fn set_counters(on: i32) -> i32 = "hopalong_gpu_set_counters";
+    fn counter_ns(which: i32) -> u64 = "hopalong_gpu_counter_ns";
 }
 
 /// True when the target has a usable GPU post-pass backend.
@@ -69,6 +71,18 @@ pub fn gpu_sprite_rgba(sprite: Sprite) -> Vec<u8> {
         rgba.push(l)
     }
     rgba
+}
+
+/// Distance from squared distance for the Metal vertex shader's fog term: bit-hack inverse
+/// square root (0x5f3759df) with two Newton steps, accurate to about 5e-6 relative.
+/// Keep the constants and the two Newton steps in sync with `vs_main` in `ffi/gpu_mac.m`.
+@overflow(wrap)
+pub fn fast_distance_sq(d2: f32) -> f32 {
+    let soft = std.f32.max(d2, 1.0e-6)
+    let y0 = std.f32.from_bits(0x5f3759dfu32 - (std.f32.to_bits(soft) >> 1))
+    let y1 = y0 * (1.5 - 0.5 * soft * y0 * y0)
+    let y2 = y1 * (1.5 - 0.5 * soft * y1 * y1)
+    soft * y2
 }
 
 /// Flattens a column-major `Mat4` into 16 floats.

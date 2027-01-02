@@ -137,3 +137,60 @@ test "gpu accumulation scales down above the 2M and 4M thresholds" {
         assert GpuParticles.accum_scale(5000000) == 4
     }
 }
+
+test "fast distance stays within 5e-6 relative error of sqrt across the fog range" {
+    // Per-value checks over distances from 1e-3 to 1e4 (squared 1e-6..1e8).
+    let worst: f32 = 0.0
+    let d: f32 = 1.0e-3
+    while d <= 1.0e4 {
+        let fast = fast_distance_sq(d * d)
+        let rel = std.f32.abs(fast - d) / d
+        if rel > worst { worst = rel }
+        assert rel < 5.0e-6
+        d = d * 1.005
+    }
+    assert worst > 0.0 && worst < 5.0e-6
+    // Every magnitude across the range is monotonic and finite.
+    let prev = fast_distance_sq(1.0e-6)
+    for i in 1..200u64 {
+        let d2 = (i.to_f32() * 5.0)
+        let cur = fast_distance_sq(d2 * d2)
+        assert std.f32.is_finite(cur) && cur > prev * 0.0 + prev
+        prev = cur
+    }
+    // Fog factor error with the default density is below 5e-5 relative up to distance 5000,
+    // and below 2e-4 relative at the maximum density.
+    for i in 1..200u64 {
+        let dist = i.to_f32() * 25.0
+        let dfast = fast_distance_sq(dist * dist)
+        let ef = std.f32.exp(-FOG_DENSITY * dfast)
+        let ex = std.f32.exp(-FOG_DENSITY * dist)
+        assert std.f32.abs(ef - ex) / ex < 5.0e-5
+        let ef2 = std.f32.exp(-FOG_MAX * dfast)
+        let ex2 = std.f32.exp(-FOG_MAX * dist)
+        if ex2 > 1.0e-6 {
+            assert std.f32.abs(ef2 - ex2) / ex2 < 2.0e-4
+        }
+    }
+    // Zero is clamped to 1e-6 squared distance, and huge squared distances stay finite.
+    let z = fast_distance_sq(0.0)
+    assert z > 0.00099 && z < 0.00101
+    let big = fast_distance_sq(1.0e12)
+    assert std.f32.is_finite(big) && big > 999990.0 && big < 1000010.0
+    // The shader must use the same constant and the same two Newton steps.
+    provide { std.sys.Host } {
+        let src = std.sys.Fs.read_text("ffi/gpu_mac.m") catch { _ => { assert false; return } }
+        assert std.text.contains(src, "0x5f3759dfu")
+        assert std.text.contains(src, "yq = yq * (1.5 - 0.5 * d2 * yq * yq);")
+        let newton_uses: u64 = 0
+        let at: u64 = 0
+        while at < src.len() {
+            let found = std.bytes.find(src, at, src.len(), "yq = yq * (1.5 - 0.5 * d2 * yq * yq);")
+            if found >= src.len() { break }
+            newton_uses += 1
+            at = found + 1
+        }
+        assert newton_uses == 2
+        assert std.text.contains(src, "float fog = exp(-u.params.x * (d2 * yq));")
+    }
+}

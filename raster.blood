@@ -6,7 +6,7 @@
 /// 1. Workers project particle sets and group each chunk's splats by horizontal output band.
 /// 2. Workers clear a band's u16 fixed-point linear buffer and splat its band slices.
 /// 3. Workers tone-map and encode bands to sRGB RGBA8.
-/// The 5x5 splat grid (2560x1440) uses one 16-lane saturating SIMD row add for five pixels.
+/// Square 3x3, 5x5, and 7x7 splat grids use 16-lane saturating SIMD row adds over padded rows.
 namespace bloody_hopalong
 
 /// Linear-light exposure shared with the GPU shader.
@@ -286,9 +286,10 @@ pub fn Rasterizer.render(mut r: Rasterizer, sim: HopalongSim, uniforms: Uniforms
     let cols = (rx * 2 + 1).to_i64()
 
     let slots_r: [Splat] = r.slots.slice(0, need)
-    // Each accumulation row carries 16 extra u16 lanes so a 16-lane SIMD row store can
-    // overrun the last pixel of a row into padding instead of the next row.
-    let row_stride = rw * 3 + 16
+    // Each accumulation row carries 32 extra u16 lanes so a 16-lane SIMD row store can
+    // overrun the last pixels of a row into padding instead of the next row (7 taps need
+    // up to 31 lanes from the leftmost pixel).
+    let row_stride = rw * 3 + 32
     let acc_band_len = rows_per_band * row_stride
     let acc_total = eff_bands * acc_band_len
     if r.accum.len() < acc_total {
@@ -297,15 +298,27 @@ pub fn Rasterizer.render(mut r: Rasterizer, sim: HopalongSim, uniforms: Uniforms
 
     // ── Phase 2a: clear and splat each band from every chunk's band slice ──
     let kw_r: [u32] = kw.view_of()
-    let kw25: [u32; 25] = if rx == 2u64 && ry == 2u64 && kw.len() >= 25 {
+    // Square kernels with 3, 5, or 7 taps per axis use the SIMD row path; everything else
+    // uses the scalar loop. These cover the 720p, 1440p, and 4K buffer heights.
+    let fast_kind: u64 = if !r.scalar_rows && rx == ry && rx >= 1u64 && rx <= 3u64 { rx } else { 0u64 }
+    let kw9: [u32; 9] = if fast_kind == 1u64 && kw.len() >= 9 {
+        [kw[0], kw[1], kw[2], kw[3], kw[4], kw[5], kw[6], kw[7], kw[8]]
+    } else { [0u32; 9] }
+    let kw25: [u32; 25] = if fast_kind == 2u64 && kw.len() >= 25 {
         [kw[0], kw[1], kw[2], kw[3], kw[4], kw[5], kw[6], kw[7], kw[8], kw[9],
          kw[10], kw[11], kw[12], kw[13], kw[14], kw[15], kw[16], kw[17], kw[18], kw[19],
          kw[20], kw[21], kw[22], kw[23], kw[24]]
-    } else {
-        [0u32; 25]
-    }
+    } else { [0u32; 25] }
+    let kw49: [u32; 49] = if fast_kind == 3u64 && kw.len() >= 49 {
+        [kw[0], kw[1], kw[2], kw[3], kw[4], kw[5], kw[6],
+         kw[7], kw[8], kw[9], kw[10], kw[11], kw[12], kw[13],
+         kw[14], kw[15], kw[16], kw[17], kw[18], kw[19], kw[20],
+         kw[21], kw[22], kw[23], kw[24], kw[25], kw[26], kw[27],
+         kw[28], kw[29], kw[30], kw[31], kw[32], kw[33], kw[34],
+         kw[35], kw[36], kw[37], kw[38], kw[39], kw[40], kw[41],
+         kw[42], kw[43], kw[44], kw[45], kw[46], kw[47], kw[48]]
+    } else { [0u32; 49] }
     let accs: [u16] = r.accum.slice_mut(0, acc_total)
-    let fast5 = rx == 2u64 && ry == 2u64 && !r.scalar_rows
     std.tasks.par_for_chunks_mut(mut accs, acc_band_len, |bi, mut acc| {
         let zero16 = std.simd.u16x16.splat(0u16)
         let octs = acc.len() / 16
@@ -313,7 +326,36 @@ pub fn Rasterizer.render(mut r: Rasterizer, sim: HopalongSim, uniforms: Uniforms
         for i in (octs * 16)..acc.len() { acc[i] = 0u16 }
         let r0 = (bi * rows_per_band).to_i64()
         let r1 = r0 + rows_per_band.to_i64()
-        if fast5 {
+        if fast_kind == 1u64 {
+            for ci in 0..total_chunks {
+                let head = ci * slot_len
+                let h = slots_r[head + 1 + bi]
+                let count = h.x.to_u64()
+                if count == 0u64 { continue }
+                let data = head + hdr + h.y.to_u64()
+                for j in 0..count {
+                    let sp = slots_r[data + j]
+                    let cy = sp.y.to_i64()
+                    let x_left = (sp.x.to_i64() - 1i64).to_u64() * 3u64
+                    let sr = sp.r
+                    let sg = sp.g
+                    let sb = sp.b
+                    // Unrolled 3 rows; each kw9 index is constant so no bounds checks.
+                    if cy -1i64 >= r0 && cy -1i64 < r1 {
+                        let row_off = (cy -1i64 - r0).to_u64() * row_stride + x_left
+                        splat_row_3(mut acc, row_off, sr, sg, sb, kw9[0], kw9[1], kw9[2])
+                    }
+                    if cy >= r0 && cy < r1 {
+                        let row_off = (cy - r0).to_u64() * row_stride + x_left
+                        splat_row_3(mut acc, row_off, sr, sg, sb, kw9[3], kw9[4], kw9[5])
+                    }
+                    if cy +1i64 >= r0 && cy +1i64 < r1 {
+                        let row_off = (cy +1i64 - r0).to_u64() * row_stride + x_left
+                        splat_row_3(mut acc, row_off, sr, sg, sb, kw9[6], kw9[7], kw9[8])
+                    }
+                }
+            }
+        } else         if fast_kind == 2u64 {
             for ci in 0..total_chunks {
                 let head = ci * slot_len
                 let h = slots_r[head + 1 + bi]
@@ -328,25 +370,70 @@ pub fn Rasterizer.render(mut r: Rasterizer, sim: HopalongSim, uniforms: Uniforms
                     let sg = sp.g
                     let sb = sp.b
                     // Unrolled 5 rows; each kw25 index is constant so no bounds checks.
-                    if cy - 2i64 >= r0 && cy - 2i64 < r1 {
-                        let row_off = (cy - 2i64 - r0).to_u64() * row_stride + x_left
+                    if cy -2i64 >= r0 && cy -2i64 < r1 {
+                        let row_off = (cy -2i64 - r0).to_u64() * row_stride + x_left
                         splat_row_5(mut acc, row_off, sr, sg, sb, kw25[0], kw25[1], kw25[2], kw25[3], kw25[4])
                     }
-                    if cy - 1i64 >= r0 && cy - 1i64 < r1 {
-                        let row_off = (cy - 1i64 - r0).to_u64() * row_stride + x_left
+                    if cy -1i64 >= r0 && cy -1i64 < r1 {
+                        let row_off = (cy -1i64 - r0).to_u64() * row_stride + x_left
                         splat_row_5(mut acc, row_off, sr, sg, sb, kw25[5], kw25[6], kw25[7], kw25[8], kw25[9])
                     }
                     if cy >= r0 && cy < r1 {
                         let row_off = (cy - r0).to_u64() * row_stride + x_left
                         splat_row_5(mut acc, row_off, sr, sg, sb, kw25[10], kw25[11], kw25[12], kw25[13], kw25[14])
                     }
-                    if cy + 1i64 >= r0 && cy + 1i64 < r1 {
-                        let row_off = (cy + 1i64 - r0).to_u64() * row_stride + x_left
+                    if cy +1i64 >= r0 && cy +1i64 < r1 {
+                        let row_off = (cy +1i64 - r0).to_u64() * row_stride + x_left
                         splat_row_5(mut acc, row_off, sr, sg, sb, kw25[15], kw25[16], kw25[17], kw25[18], kw25[19])
                     }
-                    if cy + 2i64 >= r0 && cy + 2i64 < r1 {
-                        let row_off = (cy + 2i64 - r0).to_u64() * row_stride + x_left
+                    if cy +2i64 >= r0 && cy +2i64 < r1 {
+                        let row_off = (cy +2i64 - r0).to_u64() * row_stride + x_left
                         splat_row_5(mut acc, row_off, sr, sg, sb, kw25[20], kw25[21], kw25[22], kw25[23], kw25[24])
+                    }
+                }
+            }
+        } else         if fast_kind == 3u64 {
+            for ci in 0..total_chunks {
+                let head = ci * slot_len
+                let h = slots_r[head + 1 + bi]
+                let count = h.x.to_u64()
+                if count == 0u64 { continue }
+                let data = head + hdr + h.y.to_u64()
+                for j in 0..count {
+                    let sp = slots_r[data + j]
+                    let cy = sp.y.to_i64()
+                    let x_left = (sp.x.to_i64() - 3i64).to_u64() * 3u64
+                    let sr = sp.r
+                    let sg = sp.g
+                    let sb = sp.b
+                    // Unrolled 7 rows; each kw49 index is constant so no bounds checks.
+                    if cy -3i64 >= r0 && cy -3i64 < r1 {
+                        let row_off = (cy -3i64 - r0).to_u64() * row_stride + x_left
+                        splat_row_7(mut acc, row_off, sr, sg, sb, kw49[0], kw49[1], kw49[2], kw49[3], kw49[4], kw49[5], kw49[6])
+                    }
+                    if cy -2i64 >= r0 && cy -2i64 < r1 {
+                        let row_off = (cy -2i64 - r0).to_u64() * row_stride + x_left
+                        splat_row_7(mut acc, row_off, sr, sg, sb, kw49[7], kw49[8], kw49[9], kw49[10], kw49[11], kw49[12], kw49[13])
+                    }
+                    if cy -1i64 >= r0 && cy -1i64 < r1 {
+                        let row_off = (cy -1i64 - r0).to_u64() * row_stride + x_left
+                        splat_row_7(mut acc, row_off, sr, sg, sb, kw49[14], kw49[15], kw49[16], kw49[17], kw49[18], kw49[19], kw49[20])
+                    }
+                    if cy >= r0 && cy < r1 {
+                        let row_off = (cy - r0).to_u64() * row_stride + x_left
+                        splat_row_7(mut acc, row_off, sr, sg, sb, kw49[21], kw49[22], kw49[23], kw49[24], kw49[25], kw49[26], kw49[27])
+                    }
+                    if cy +1i64 >= r0 && cy +1i64 < r1 {
+                        let row_off = (cy +1i64 - r0).to_u64() * row_stride + x_left
+                        splat_row_7(mut acc, row_off, sr, sg, sb, kw49[28], kw49[29], kw49[30], kw49[31], kw49[32], kw49[33], kw49[34])
+                    }
+                    if cy +2i64 >= r0 && cy +2i64 < r1 {
+                        let row_off = (cy +2i64 - r0).to_u64() * row_stride + x_left
+                        splat_row_7(mut acc, row_off, sr, sg, sb, kw49[35], kw49[36], kw49[37], kw49[38], kw49[39], kw49[40], kw49[41])
+                    }
+                    if cy +3i64 >= r0 && cy +3i64 < r1 {
+                        let row_off = (cy +3i64 - r0).to_u64() * row_stride + x_left
+                        splat_row_7(mut acc, row_off, sr, sg, sb, kw49[42], kw49[43], kw49[44], kw49[45], kw49[46], kw49[47], kw49[48])
                     }
                 }
             }
@@ -413,6 +500,47 @@ pub fn Rasterizer.render(mut r: Rasterizer, sim: HopalongSim, uniforms: Uniforms
     r.stage_ns[3] = std.perf.now_ns() - t3
 }
 
+
+
+/// Adds one 3-tap row (3 pixels x 3 channels = 9 lanes; remaining lanes add zero).
+@overflow(wrap)
+@inline(always)
+priv fn splat_row_3(mut acc: [u16], row_off: u64, sr: u32, sg: u32, sb: u32, w0: u32, w1: u32, w2: u32) {
+    let add = std.simd.u16x16.from_array([
+        ((sr * w0) >> 8).to_u16(), ((sg * w0) >> 8).to_u16(), ((sb * w0) >> 8).to_u16(),
+        ((sr * w1) >> 8).to_u16(), ((sg * w1) >> 8).to_u16(), ((sb * w1) >> 8).to_u16(),
+        ((sr * w2) >> 8).to_u16(), ((sg * w2) >> 8).to_u16(), ((sb * w2) >> 8).to_u16(),
+        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+    ])
+    let old = std.simd.u16x16.load_slice(acc, row_off)
+    std.simd.u16x16.store_slice(old.sat_add(add), mut acc, row_off)
+}
+
+
+/// Adds one 7-tap row (7 pixels x 3 channels = 21 lanes) with two 16-lane SIMD adds:
+/// five pixels at row_off and the remaining two at row_off + 15 u16 lanes.
+@overflow(wrap)
+@inline(always)
+priv fn splat_row_7(mut acc: [u16], row_off: u64, sr: u32, sg: u32, sb: u32,
+                    w0: u32, w1: u32, w2: u32, w3: u32, w4: u32, w5: u32, w6: u32) {
+    let add0 = std.simd.u16x16.from_array([
+        ((sr * w0) >> 8).to_u16(), ((sg * w0) >> 8).to_u16(), ((sb * w0) >> 8).to_u16(),
+        ((sr * w1) >> 8).to_u16(), ((sg * w1) >> 8).to_u16(), ((sb * w1) >> 8).to_u16(),
+        ((sr * w2) >> 8).to_u16(), ((sg * w2) >> 8).to_u16(), ((sb * w2) >> 8).to_u16(),
+        ((sr * w3) >> 8).to_u16(), ((sg * w3) >> 8).to_u16(), ((sb * w3) >> 8).to_u16(),
+        ((sr * w4) >> 8).to_u16(), ((sg * w4) >> 8).to_u16(), ((sb * w4) >> 8).to_u16(),
+        0u16,
+    ])
+    let old0 = std.simd.u16x16.load_slice(acc, row_off)
+    std.simd.u16x16.store_slice(old0.sat_add(add0), mut acc, row_off)
+    let add1 = std.simd.u16x16.from_array([
+        ((sr * w5) >> 8).to_u16(), ((sg * w5) >> 8).to_u16(), ((sb * w5) >> 8).to_u16(),
+        ((sr * w6) >> 8).to_u16(), ((sg * w6) >> 8).to_u16(), ((sb * w6) >> 8).to_u16(),
+        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+    ])
+    let old1 = std.simd.u16x16.load_slice(acc, row_off + 15u64)
+    std.simd.u16x16.store_slice(old1.sat_add(add1), mut acc, row_off + 15u64)
+}
 
 /// Adds one 5-tap row (5 pixels x 3 u16 channels = 15 lanes) with 16-lane saturating SIMD.
 /// The 16th lane adds zero so it stores back unchanged inside the row padding.

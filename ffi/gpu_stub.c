@@ -21,3 +21,6 @@ int32_t hopalong_gpu_frame(const float *meta, uint64_t meta_len,
     (void)sprite_size; (void)fog_density; (void)particle_scale; (void)panel_rect; (void)panel_len;
     (void)fps_rect; (void)fps_len; (void)enabled; return 0;
 }
+
+int32_t hopalong_gpu_set_counters(int32_t on) { (void)on; return 0; }
+uint64_t hopalong_gpu_counter_ns(int32_t which) { (void)which; return 0u; }
