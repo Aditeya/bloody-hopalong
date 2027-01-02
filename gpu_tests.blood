@@ -67,9 +67,9 @@ test "pack_gpu_meta writes eight floats per set" {
         assert std.f32.abs(out[o + 1] * out[o + 1] + out[o + 2] * out[o + 2] - 1.0) < 0.001
         assert out[o + 3] == (i * pps).to_f32()
         let c = ps.cached_color
-        assert std.f32.abs(out[o + 4] - c[0].to_f32() / 255.0) < 0.0001
-        assert std.f32.abs(out[o + 5] - c[1].to_f32() / 255.0) < 0.0001
-        assert std.f32.abs(out[o + 6] - c[2].to_f32() / 255.0) < 0.0001
+        assert std.f32.abs(out[o + 4] - ui.srgb_u8_to_linear(c[0]) * EXPOSURE) < 0.0001
+        assert std.f32.abs(out[o + 5] - ui.srgb_u8_to_linear(c[1]) * EXPOSURE) < 0.0001
+        assert std.f32.abs(out[o + 6] - ui.srgb_u8_to_linear(c[2]) * EXPOSURE) < 0.0001
         assert out[o + 7] == 1.0
     }
     assert out[0] == 12.5

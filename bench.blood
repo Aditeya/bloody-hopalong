@@ -94,6 +94,17 @@ pub fn run(seed: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost,
         render_samples.push(t.elapsed_ns() / 1000)
     }
     print_stats("render (project + splat)", mut render_samples)
+    let stage_sum: [u64; 4] = [0u64; 4]
+    let stage_min: [u64; 4] = [std.u64.MAX; 4]
+    for _ in 0..SAMPLES {
+        let u = bloody_hopalong.build_uniforms(st.sim, W / H)
+        r.render(st.sim, u, PIX_W, PIX_H)
+        for k in 0..4 {
+            stage_sum[k] += r.stage_ns[k]
+            if r.stage_ns[k] < stage_min[k] { stage_min[k] = r.stage_ns[k] }
+        }
+    }
+    std.sys.Stdio.eprintln("  render stages (avg/min us): prep=${stage_sum[0] / SAMPLES / 1000}/${stage_min[0] / 1000} project=${stage_sum[1] / SAMPLES / 1000}/${stage_min[1] / 1000} splat=${stage_sum[2] / SAMPLES / 1000}/${stage_min[2] / 1000} tone=${stage_sum[3] / SAMPLES / 1000}/${stage_min[3] / 1000}")
 
     // 2. Clear only: the same renderer with zero particle sets (accumulate clear + tone map).
     let clear_r = bloody_hopalong.Rasterizer.new()
@@ -111,7 +122,7 @@ pub fn run(seed: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost,
     print_stats("clear + tone map (0 particles)", mut clear_samples)
 
     // 3. Band-count sweep for the CPU renderer at default particles.
-    for bands in [10u64, 20u64, 40u64] {
+    for bands in [10u64, 20u64, 35u64, 50u64, 70u64] {
         r.band_override = bands
         let _ = bloody_hopalong.build_uniforms(st.sim, W / H)
         r.render(st.sim, bloody_hopalong.build_uniforms(st.sim, W / H), PIX_W, PIX_H)
@@ -203,6 +214,7 @@ pub fn run(seed: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost,
         print_stats("gpu full frame (196k)", mut gpu_default_samples)
 
         // GPU particle sweep from 196k to 5M (2.45M is the old max, 5M is the UI cap).
+        // gpu-pass comes from MTLEvent/command-buffer GPU timestamps of every sampled frame.
         std.sys.Stdio.eprintln("  gpu particle sweep (full frame, p50/p95 over ${SWEEP_SAMPLES} samples):")
         for (pts, subs, lvls, label) in [
             (4000u64, 7u64, 7u64, "196k (7x7x4k)")
@@ -213,10 +225,18 @@ pub fn run(seed: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost,
         ] {
             let sc = ui.Scene.open<bloody_hopalong.Msg>(64, W, H)
             let gs = make_state(seed, pts, subs, lvls, true)
-            let smp = timed_frames(mut gs, mut gsh, mut sc, text, SWEEP_SAMPLES)
-            let gpu_pass_us = bloody_hopalong.GpuParticles.last_gpu_ns() / 1000
+            for _ in 0..WARMUP { frame_once(mut gs, mut gsh, mut sc, text) }
+            let smp = Vec.with_capacity<u64>(SWEEP_SAMPLES)
+            let pass = Vec.with_capacity<u64>(SWEEP_SAMPLES)
+            for _ in 0..SWEEP_SAMPLES {
+                let t = std.time.Timer.start()
+                frame_once(mut gs, mut gsh, mut sc, text)
+                smp.push(t.elapsed_ns() / 1000)
+                pass.push(bloody_hopalong.GpuParticles.last_gpu_ns() / 1000)
+            }
             smp.sort()
-            std.sys.Stdio.eprintln("    ${label}: p50=${percentile(smp.view_of(), 50)} us  p95=${percentile(smp.view_of(), 95)} us  p99=${percentile(smp.view_of(), 99)} us  gpu-pass=${gpu_pass_us} us")
+            pass.sort()
+            std.sys.Stdio.eprintln("    ${label}: p50=${percentile(smp.view_of(), 50)} us  p95=${percentile(smp.view_of(), 95)} us  p99=${percentile(smp.view_of(), 99)} us  gpu-pass p50=${percentile(pass.view_of(), 50)} us p95=${percentile(pass.view_of(), 95)} us")
         }
         let gpu_ms = gpu_p50.to_f32() / 1000.0
         std.sys.Stdio.eprintln("gpu (196k) is ${cpu_p50.to_f32() / gpu_p50.to_f32()}x faster than the same-run CPU baseline (${cpu_p50} us vs ${gpu_p50} us)")
