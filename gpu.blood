@@ -85,8 +85,8 @@ pub fn mat4_cols(m: math.Mat4) -> [f32; 16] {
     ]
 }
 
-/// Packs per-set metadata directly from the particle sets: z, sin, cos, orbit_offset, r, g, b, a
-/// (8 floats each). Avoids the intermediate `SetMetadata` vector and extra sin/cos pass.
+/// Packs per-set metadata directly from the particle sets: z, sin, cos, orbit_offset, linear
+/// r, g, b, a (8 floats each). Avoids the intermediate `SetMetadata` vector and extra sin/cos pass.
 pub fn pack_gpu_meta(sim: HopalongSim, mut out: Vec<f32>) {
     out.clear()
     let n = sim.settings.points_per_subset
@@ -98,14 +98,16 @@ pub fn pack_gpu_meta(sim: HopalongSim, mut out: Vec<f32>) {
         out.push(sin_rot)
         out.push(cos_rot)
         out.push((i * n).to_f32())
-        out.push(c[0].to_f32() / 255.0)
-        out.push(c[1].to_f32() / 255.0)
-        out.push(c[2].to_f32() / 255.0)
+        // Linear light times exposure: the vertex shader applies fog only.
+        out.push(ui.srgb_u8_to_linear(c[0]) * EXPOSURE)
+        out.push(ui.srgb_u8_to_linear(c[1]) * EXPOSURE)
+        out.push(ui.srgb_u8_to_linear(c[2]) * EXPOSURE)
         out.push(c[3].to_f32() / 255.0)
     }
 }
 
 /// Packs per-set metadata with explicit shared-snapshot orbit offsets (points per buffer slot).
+/// Color channels carry linear light times `EXPOSURE`; the vertex shader multiplies fog only.
 pub fn pack_gpu_meta_with(sim: HopalongSim, offsets: [u32], mut out: Vec<f32>) {
     out.clear()
     for i in 0..sim.particle_sets.len() {
@@ -116,9 +118,9 @@ pub fn pack_gpu_meta_with(sim: HopalongSim, offsets: [u32], mut out: Vec<f32>) {
         out.push(sin_rot)
         out.push(cos_rot)
         out.push(if i < offsets.len() { offsets[i].to_f32() } else { 0.0 })
-        out.push(c[0].to_f32() / 255.0)
-        out.push(c[1].to_f32() / 255.0)
-        out.push(c[2].to_f32() / 255.0)
+        out.push(ui.srgb_u8_to_linear(c[0]) * EXPOSURE)
+        out.push(ui.srgb_u8_to_linear(c[1]) * EXPOSURE)
+        out.push(ui.srgb_u8_to_linear(c[2]) * EXPOSURE)
         out.push(c[3].to_f32() / 255.0)
     }
 }
