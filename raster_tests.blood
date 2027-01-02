@@ -272,3 +272,30 @@ test "far wrap fade ramps render brightness smoothly from zero" {
         assert sums[1] > 0u64 && sums[1] < sums[2] && sums[2] < sums[3] && sums[3] < sums[4]
     }
 }
+
+test "serial rasterizer matches the parallel renderer bit for bit" {
+    provide { std.tasks.PoolTasks } {
+        // 640x360 and 1280x720 use the 3x3 kernel; sparse sets at 3840x2160 cover 7x7 cheaply.
+        let sizes: [u64; 6] = [640, 360, 1280, 720, 3840, 2160]
+        for k in 0..3u64 {
+            let w = sizes[k * 2]
+            let h = sizes[k * 2 + 1]
+            let sim = HopalongSim.with_seed(401 + k)
+            if k == 2u64 {
+                sim.settings.points_per_subset = 400
+                sim.settings.subset_count = 2
+                sim.settings.level_count = 2
+                sim.full_rebuild()
+            }
+            let u = build_uniforms(sim, w.to_f32() / h.to_f32())
+            let par = Rasterizer.new()
+            par.render(sim, u, w, h)
+            let ser = Rasterizer.new()
+            ser.render_serial(sim, u, w, h)
+            assert par.pixels.len() == ser.pixels.len()
+            for i in 0..par.pixels.len() {
+                if par.pixels[i] != ser.pixels[i] { assert false; return }
+            }
+        }
+    }
+}

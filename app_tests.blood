@@ -1542,3 +1542,48 @@ test "fps overlay pill draws a light card over the canvas" {
         assert px[off] > 200u8 && px[off + 1] > 200u8 && px[off + 2] > 200u8
     }
 }
+
+test "live callback advances the simulation and renders without a task service" {
+    provide { ui.WindowHost, ThemeProbe, std.sys.Clock.Live, std.tasks.PoolTasks, GpuParticles } {
+        let sh = ui.Window.open(320.0, 180.0, "hopalong-live", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        assert sh.is_open()
+        let host = sh.host_handle()
+        let scene = ui.Scene.open<Msg>(16, 320.0, 180.0)
+        let st = AppState.with_seed(7)
+        st.gpu = false
+        st.show_settings = false
+        st.show_fps = false
+        st.sim.settings.points_per_subset = 200
+        st.sim.settings.subset_count = 2
+        st.sim.settings.level_count = 2
+        st.sim.settings.speed = 480.0
+        st.sim.settings.rotation_speed = 0.0
+        st.sim.full_rebuild()
+        let z_before = st.sim.particle_sets[0].z_position
+        let now = std.perf.now_ns()
+        let live = RunState {
+            sh: sh
+            scene: scene
+            state: st
+            text: ui.OutlineText { advance: 8.0 }
+            fixed_dt: 1.0 / 60.0
+            max_steps: .None
+            gpu_attached: false
+            gpu_sprite_sent: false
+            frames: 0u64
+            last_ns: now
+            next_deadline_ns: now + FRAME_NS
+            open: true
+        }
+        let box_id = std.hot.box_new<RunState>(live)
+        assert hopalong_live_frame(box_id) == 1u64
+        assert hopalong_live_frame(0u64) == 0u64
+        let _ = host
+        let out = std.hot.box_take<RunState>(box_id)
+        assert out.open && out.frames == 1u64
+        assert out.state.sim.particle_sets[0].z_position != z_before
+        assert !out.state.image.is_none()
+        out.sh.close()
+        std.hot.box_put<RunState>(box_id, move out)
+    }
+}

@@ -11,7 +11,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-171717?style=flat-square)](LICENSE)
 ![Blood 0.0.19](https://img.shields.io/badge/Blood-0.0.19-cf2f2f?style=flat-square)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-171717?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-121%20passing-1f883d?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-124%20passing-1f883d?style=flat-square)
 [![Remake of Hopalong Visoxide](https://img.shields.io/badge/remake%20of-Hopalong%20Visoxide-171717?style=flat-square)](https://github.com/Aditeya/hopalong-visoxide)
 <!-- readme-gen:end:badges -->
 
@@ -108,7 +108,7 @@ Copy a versioned `hopalong-preset v1` text to the clipboard, save it to a file, 
 **Build and run**
 
 ```sh
-blood test      # run the 121-test suite
+blood test      # run the 124-test suite
 blood build     # release build: ./bloody_hopalong
 ./bloody_hopalong
 ```
@@ -120,7 +120,7 @@ blood build     # release build: ./bloody_hopalong
 ./bloody_hopalong --gpu    # request the Metal renderer
 ```
 
-The app icon is a glowing four-petal Hopalong rose (`assets/icon.svg`, `assets/icon.png`, `assets/icon.icns`). On macOS the window sets its Dock icon from the embedded copy at startup.
+The app icon is a glowing four-petal Hopalong rose (`assets/icon.svg`, `assets/icon.png`, `assets/icon.icns`). On macOS the window sets its Dock icon from the embedded copy at startup, and the menu bar names the app Bloody Hopalong. The orbit animation keeps running while a menu is open.
 <!-- readme-gen:end:quick-start -->
 
 ### Command-line options
@@ -349,7 +349,7 @@ The GPU path sends a frame in 0–1 µs when no set wraps. Orbit points live in 
 | `render.blood` | View-projection uniforms and camera math |
 | `sprite.blood` | `galaxy.png` luminance sprite, sampling, and the `(2r+1)`-tap splat kernel |
 | `raster.blood` | Parallel software particle rasterizer: chunked projection, band buckets, linear fixed-point accumulation, and tone mapping |
-| `theme.blood` | System appearance probe, Dock icon setter, and the light/dark neutral palette |
+| `theme.blood` | System appearance probe, Dock icon and menu-name setters, and the light/dark neutral palette |
 | `hex_ui.blood` | Hex-style UI primitives: sidebar items, cards, sliders, switches, segmented pickers, buttons, and chips |
 | `app.blood` | Event loop, CLI parsing, screenshot capture, settings window pages, input messages, and FPS overlay |
 | `preset.blood` | Versioned preset text format and validated import/export |
@@ -360,8 +360,8 @@ The GPU path sends a frame in 0–1 µs when no set wraps. Orbit points live in 
 | `assets/icon.svg`, `assets/icon.png`, `assets/icon.icns` | App icon: vector source, 512 px PNG, and macOS icon bundle |
 | `icon_data.blood` | Embedded `assets/icon.png` bytes for the macOS Dock icon |
 | `galaxy_data.blood` | Embedded `assets/galaxy.png` bytes |
-| `ffi/theme_mac.m` | AppKit probe for the macOS system appearance and Dock icon setter |
-| `ffi/theme_linux.c`, `ffi/theme_windows.c` | Dark-theme and icon stubs for other targets |
+| `ffi/theme_mac.m` | AppKit probes for the macOS system appearance, Dock icon, app menu name, and tracking-mode frame timer |
+| `ffi/theme_linux.c`, `ffi/theme_windows.c` | Dark-theme, icon, and menu-title stubs for other targets |
 | `docs/performance.md` | Measurements, roofline bounds, and the speedup proof |
 | `sim_tests.blood` | Tests for the simulation, colors, history, and shared snapshots |
 | `render_tests.blood` | Test for the camera uniforms |
@@ -402,16 +402,16 @@ The GPU path sends a frame in 0–1 µs when no set wraps. Orbit points live in 
 blood test
 ```
 
-The test suite has 121 tests:
+The test suite has 124 tests:
 
 - 37 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, hue, determinism, timing, reset, soak, SeaLook, and wrap-fade tests
 - 1 camera-uniform test
-- 12 rasterizer tests, including tone mapping, bucket equality, particle size scaling, wrap fade-in, and bit-exact SIMD vs scalar splat parity at 1280×720, 2560×1440, and 3840×2160
+- 13 rasterizer tests, including tone mapping, bucket equality, particle size scaling, wrap fade-in, bit-exact SIMD vs scalar splat parity at 1280×720, 2560×1440, and 3840×2160, and bit-exact serial vs parallel render parity
 - 6 sprite tests
 - 7 GPU glue tests, including per-value fast-distance accuracy and shader-source sync
-- 7 theme tests, including theme modes and the embedded app icon data
+- 8 theme tests, including theme modes, the app name, and the embedded app icon data
 - 1 benchmark host-reliability test
-- 50 application tests, including CLI help/version, version-manifest check, full-frame CPU/GPU parity, pacing, presets, file save/load, screenshots, determinism, look controls, theme modes, orbit status, renderer status, reset, page navigation and pointer controls, and headless Metal frame checks for both themes, the GPU post pass, and adaptive-resolution accumulation
+- 51 application tests, including CLI help/version, version-manifest check, full-frame CPU/GPU parity, pacing, presets, file save/load, screenshots, determinism, look controls, theme modes, orbit status, renderer status, reset, page navigation and pointer controls, the live menu-tracking frame callback, and headless Metal frame checks for both themes, the GPU post pass, and adaptive-resolution accumulation
 
 ## License
 
