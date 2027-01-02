@@ -103,7 +103,8 @@ test "dense scene accumulates without flat white clipping" {
         for _ in 0..2000u64 { pts.push([0.0, 0.0]) }
         sim.replace_set_points(0, pts)
         sim.particle_sets[0].z_rotation = 0.0
-        sim.particle_sets[0].z_position = 0.0
+        // Past the wrap fade-in for a one-level scene so fade = 1.
+        sim.particle_sets[0].z_position = WRAP_FADE_DIST * 0.5
         sim.particle_sets[0].cached_color = [255u8, 255u8, 255u8, 255u8]
         sim.camera_z = 750.0
         let u = build_uniforms(sim, 16.0 / 9.0)
@@ -146,8 +147,9 @@ test "bucketed band path matches the pre-bucket golden pixels" {
         for b in r.pixels {
             h = (h ^ b.to_u64()).wrapping_mul(1099511628211u64)
         }
-        // FNV-1a of the pixels produced by the pre-bucketing band scan for this scene.
-        assert h == 8433609408609411308u64
+        // FNV-1a of the pixels produced by the pre-bucketing band scan for this scene
+        // (includes the far wrap fade-in).
+        assert h == 586893055858217139u64
         // Reordering by band and chunking projection is pixel-identical on a re-render.
         r.render(sim, u, 320, 180)
         let h2: u64 = 14695981039346656037u64
@@ -231,5 +233,42 @@ test "7x7 SIMD row path matches the scalar splat path at 3840x2160" {
         for i in 0..fast.pixels.len() {
             if fast.pixels[i] != slow.pixels[i] { assert false; return }
         }
+    }
+}
+
+test "far wrap fade ramps render brightness smoothly from zero" {
+    provide { std.tasks.PoolTasks } {
+        let sim = HopalongSim.with_seed(306)
+        sim.settings.points_per_subset = 8
+        sim.settings.subset_count = 1
+        sim.settings.level_count = 1
+        sim.settings.speed = 0.0
+        sim.settings.rotation_speed = 0.0
+        sim.full_rebuild()
+        // Eight coincident points at the screen center keep projection constant across z, so
+        // the only change from step to step is fog × wrap fade.
+        let center: Vec<[f32; 2]> = []
+        for _ in 0..8u64 { center.push([0.0, 0.0]) }
+        sim.replace_set_points(0, center)
+        sim.particle_sets[0].z_rotation = 0.0
+        let spawn_z = wrap_spawn_z(sim.settings.level_count)
+        let d = wrap_fade_dist(spawn_z)
+        let u = build_uniforms(sim, 16.0 / 9.0)
+        let r = Rasterizer.new()
+        let sums: [u64; 5] = [0u64; 5]
+        let fracs: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0]
+        for i in 0..5u64 {
+            sim.particle_sets[0].z_position = spawn_z + d * fracs[i]
+            r.render(sim, u, 640, 360)
+            let sum: u64 = 0
+            for i in 0..(640u64 * 360u64) {
+                let off = i * 4
+                sum += r.pixels[off].to_u64() + r.pixels[off + 1].to_u64() + r.pixels[off + 2].to_u64()
+            }
+            sums[i] = sum
+        }
+        // A set exactly on the wrap plane contributes nothing; brightness rises monotonically.
+        assert sums[0] == 0u64
+        assert sums[1] > 0u64 && sums[1] < sums[2] && sums[2] < sums[3] && sums[3] < sums[4]
     }
 }

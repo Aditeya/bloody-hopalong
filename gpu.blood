@@ -104,6 +104,7 @@ pub fn mat4_cols(m: math.Mat4) -> [f32; 16] {
 pub fn pack_gpu_meta(sim: HopalongSim, mut out: Vec<f32>) {
     out.clear()
     let n = sim.settings.points_per_subset
+    let spawn_z = wrap_spawn_z(sim.settings.level_count)
     for i in 0..sim.particle_sets.len() {
         let ps = sim.particle_sets[i]
         let (sin_rot, cos_rot) = std.f32.sin_cos(ps.z_rotation)
@@ -112,18 +113,19 @@ pub fn pack_gpu_meta(sim: HopalongSim, mut out: Vec<f32>) {
         out.push(sin_rot)
         out.push(cos_rot)
         out.push((i * n).to_f32())
-        // Linear light times exposure: the vertex shader applies fog only.
+        // Linear light times exposure; alpha is the wrap fade; the vertex shader applies both.
         out.push(ui.srgb_u8_to_linear(c[0]) * EXPOSURE)
         out.push(ui.srgb_u8_to_linear(c[1]) * EXPOSURE)
         out.push(ui.srgb_u8_to_linear(c[2]) * EXPOSURE)
-        out.push(c[3].to_f32() / 255.0)
+        out.push(wrap_fade(ps.z_position, spawn_z))
     }
 }
 
 /// Packs per-set metadata with explicit shared-snapshot orbit offsets (points per buffer slot).
-/// Color channels carry linear light times `EXPOSURE`; the vertex shader multiplies fog only.
+/// Color channels carry linear light times `EXPOSURE`; alpha carries the wrap fade (0..1).
 pub fn pack_gpu_meta_with(sim: HopalongSim, offsets: [u32], mut out: Vec<f32>) {
     out.clear()
+    let spawn_z = wrap_spawn_z(sim.settings.level_count)
     for i in 0..sim.particle_sets.len() {
         let ps = sim.particle_sets[i]
         let (sin_rot, cos_rot) = std.f32.sin_cos(ps.z_rotation)
@@ -135,7 +137,7 @@ pub fn pack_gpu_meta_with(sim: HopalongSim, offsets: [u32], mut out: Vec<f32>) {
         out.push(ui.srgb_u8_to_linear(c[0]) * EXPOSURE)
         out.push(ui.srgb_u8_to_linear(c[1]) * EXPOSURE)
         out.push(ui.srgb_u8_to_linear(c[2]) * EXPOSURE)
-        out.push(c[3].to_f32() / 255.0)
+        out.push(wrap_fade(ps.z_position, spawn_z))
     }
 }
 

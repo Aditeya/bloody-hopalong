@@ -11,7 +11,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-171717?style=flat-square)](LICENSE)
 ![Blood 0.0.19](https://img.shields.io/badge/Blood-0.0.19-cf2f2f?style=flat-square)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-171717?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-119%20passing-1f883d?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-121%20passing-1f883d?style=flat-square)
 [![Remake of Hopalong Visoxide](https://img.shields.io/badge/remake%20of-Hopalong%20Visoxide-171717?style=flat-square)](https://github.com/Aditeya/hopalong-visoxide)
 <!-- readme-gen:end:badges -->
 
@@ -108,7 +108,7 @@ Copy a versioned `hopalong-preset v1` text to the clipboard, save it to a file, 
 **Build and run**
 
 ```sh
-blood test      # run the 119-test suite
+blood test      # run the 121-test suite
 blood build     # release build: ./bloody_hopalong
 ./bloody_hopalong
 ```
@@ -169,7 +169,7 @@ The second command runs the host script: one pointer move, the Tab, Right, Down,
 
 - It computes 2D orbits with the Hopalong equations and three formula variants: square root, fourth root, and logarithm.
 - It replicates the orbit across depth levels and color subsets. The default configuration has 7 levels and 7 subsets, with 4000 points for each set (196,000 particles).
-- It moves all particle sets toward the camera. A set that passes the camera goes back to the far end of the tunnel.
+- It moves all particle sets toward the camera. A set that passes the camera goes back to the far end of the tunnel and fades in over 900 units of travel (half the travel for a one-level scene), so it does not pop into view at high speed.
 - It generates a new orbit each 3 seconds. Each set accepts the new orbit data when it next goes past the camera.
 - You can edit orbit parameters `a` through `e`, select the formula variant, set the automatic orbit interval, and adjust brightness, saturation, hue shift, fog density, and particle size on the Orbit page.
 - SeaLook mode (`V` or the Appearance page switch) restricts particle colors to the dichromatic palette that cats and dogs see: blue-violet, yellow, and muted grays.
@@ -334,7 +334,7 @@ GPU stage profile (Metal stage-boundary timestamps, p50 over 15 samples): vertex
 - Write bandwidth for a 64 MiB fill was 31.4 GB/s in this recorded run (26–34 GB/s across shared-host runs).
 - The benchmark prints a warning when `present` p50 is more than 3× its minimum or more than 3 ms above it, which marks host stalls that make frame times unreliable.
 - A 1000× gain needs 13.4 µs per frame. That frame write alone needs 1100 GB/s of memory bandwidth. [docs/performance.md](docs/performance.md) has the stage measurements, the lower bounds, and the reproducibility steps.
-- A headless 2560×1440 CPU/GPU comparison on the same code with `--seed 42 --steps 3 --dt 0.016` measured a mean absolute channel difference of 4.87 levels, lit-pixel ratios of 28.91% (CPU) and 28.75% (GPU), 90.1% overlap, and a brightness ratio of 0.971.
+- A headless 2560×1440 CPU/GPU comparison on the same code with `--seed 42 --steps 3 --dt 0.016` measured a mean absolute channel difference of 4.85 levels, lit-pixel ratios of 28.57% (CPU) and 28.46% (GPU), 90.0% overlap, and a brightness ratio of 0.972.
 - The Rust Hopalong Visoxide Criterion benchmark (`sim_perf` at commit `3395d72`) on the same machine measured `generate_orbit` 5×4000 at 256.9 µs, 10×10000 at 1.311 ms, default 196k full rebuild at 375.6 µs, and 60 update frames at 5.88 µs. It measures simulation and orbit work, not frame rendering. See [docs/performance.md](docs/performance.md).
 - A 30-minute wall-clock soak of the windowed app kept RSS flat around 74–76 MB (fitted slope −0.09 MB/min after startup); see [docs/performance.md](docs/performance.md#long-run-memory-stability).
 
@@ -402,11 +402,11 @@ The GPU path sends a frame in 0–1 µs when no set wraps. Orbit points live in 
 blood test
 ```
 
-The test suite has 119 tests:
+The test suite has 121 tests:
 
-- 36 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, hue, determinism, timing, reset, soak, and SeaLook tests
+- 37 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, hue, determinism, timing, reset, soak, SeaLook, and wrap-fade tests
 - 1 camera-uniform test
-- 11 rasterizer tests, including tone mapping, bucket equality, particle size scaling, and bit-exact SIMD vs scalar splat parity at 1280×720, 2560×1440, and 3840×2160
+- 12 rasterizer tests, including tone mapping, bucket equality, particle size scaling, wrap fade-in, and bit-exact SIMD vs scalar splat parity at 1280×720, 2560×1440, and 3840×2160
 - 6 sprite tests
 - 7 GPU glue tests, including per-value fast-distance accuracy and shader-source sync
 - 7 theme tests, including theme modes and the embedded app icon data
