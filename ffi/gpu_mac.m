@@ -33,11 +33,13 @@ typedef struct {
 typedef struct {
     float view_proj[16];
     float camera_sprite[4];  // xyz = camera position, w = sprite size
-    float params[4];         // x = fog density, y = points per subset, z/w unused, w = scale at draw
+    float params[4];         // x = fog density (shader); w = scale / factor (host mask scale)
     float panel_rect[4];     // x0, y0, x1, y1 in points; inactive when x1 <= x0
     float fps_rect[4];       // x0, y0, x1, y1 in points; inactive when x1 <= x0
-    float quad[4];           // x/y = sampled sprite UV fraction, z/w = clip-space NDC span
+    float quad[4];           // x/y = sampled sprite UV fraction, z/w = NDC span (host metadata)
     float point[4];          // x/y = UV fraction, z = vertical ratio, w = point size in accum px
+    float uv_rect[4];        // xy = point_coord to UV scale, zw = UV bias (computed on the host)
+    float limits[4];         // x = 1 / params.w (mask scale), y/z = allowed point_coord y range
 } HopUniforms;
 
 static const char *kShader =
@@ -52,6 +54,8 @@ static const char *kShader =
     "    float4 fps_rect;\n"
     "    float4 quad;\n"
     "    float4 point;\n"
+    "    float4 uv_rect;\n"
+    "    float4 limits;\n"
     "};\n"
     "\n"
     "struct HopMeta {\n"
@@ -65,7 +69,6 @@ static const char *kShader =
     "struct VOut {\n"
     "    float4 clip_pos [[position]];\n"
     "    float point_size [[point_size]];\n"
-    "    float4 params;\n"
     "    float3 tint;\n"
     "};\n"
     "\n"
@@ -100,7 +103,6 @@ static const char *kShader =
     "    // Metadata carries linear light times exposure; only fog is per vertex.\n"
     "    out.tint = md.color.rgb * fog;\n"
     "    out.point_size = u.point.w;\n"
-    "    out.params = u.point;\n"
     "    if (clip_center.w <= 0.0001 || fog * 1.5 < 0.002) {\n"
     "        out.clip_pos = float4(2.0, 2.0, 2.0, 1.0);\n"
     "        return out;\n"
@@ -114,18 +116,17 @@ static const char *kShader =
     "                        constant Uniforms &u [[buffer(0)]],\n"
     "                        texture2d<float> sprite [[texture(0)]],\n"
     "                        sampler samp [[sampler(0)]]) {\n"
-    "    float2 pt = in.clip_pos.xy / u.params.w;\n"
+    "    float2 pt = in.clip_pos.xy * u.limits.x;\n"
     "    float4 pr = u.panel_rect;\n"
     "    if (pr.z > pr.x && pt.x >= pr.x && pt.x <= pr.z && pt.y >= pr.y && pt.y <= pr.w) discard_fragment();\n"
     "    float4 fr = u.fps_rect;\n"
     "    if (fr.z > fr.x && pt.x >= fr.x && pt.x <= fr.z && pt.y >= fr.y && pt.y <= fr.w) discard_fragment();\n"
-    "    float ratio = in.params.z;\n"
-    "    if (ratio < 1.0 && abs(pc.y - 0.5) > 0.5 * ratio) discard_fragment();\n"
-    "    float2 uv = float2(0.5 + (pc.x - 0.5) * in.params.x,\n"
-    "                       0.5 - ((pc.y - 0.5) / ratio) * in.params.y);\n"
+    "    if (pc.y < u.limits.y || pc.y > u.limits.z) discard_fragment();\n"
+    "    float2 uv = u.uv_rect.zw + pc * u.uv_rect.xy;\n"
     "    float4 tex_color = sprite.sample(samp, uv);\n"
     "    if (tex_color.a < 0.02) discard_fragment();\n"
-    "    return float4(tex_color.rgb * tex_color.a * in.tint, 1.0);\n"
+    "    // Sprite channels hold the same luminance, so rgb * a == a * a; saves two multiplies.\n"
+    "    return float4(in.tint * (tex_color.a * tex_color.a), 1.0);\n"
     "}\n"
     "\n"
     "vertex COut vs_composite(uint vid [[vertex_id]]) {\n"
@@ -170,10 +171,61 @@ typedef struct {
     HopUniforms u;
     uint8_t *sprite_rgba;
     uint32_t sprite_w, sprite_h;
+    id<MTLCounterSampleBuffer> counter_ring[16];
+    uint32_t counter_next;
+    int counter_ready;
+    int counter_supported;
+    int counter_on;
 } HopGpu;
 
 static HopGpu g = { .mu = PTHREAD_MUTEX_INITIALIZER };
 static _Atomic uint64_t g_last_gpu_ns = 0;
+
+static _Atomic uint64_t g_ctr_vertex_ns = 0;
+static _Atomic uint64_t g_ctr_fragment_ns = 0;
+static _Atomic uint64_t g_ctr_comp_v_ns = 0;
+static _Atomic uint64_t g_ctr_comp_f_ns = 0;
+
+static BOOL hop_ensure_counters(id<MTLDevice> device) {
+    if (g.counter_ready) { return g.counter_supported != 0; }
+    g.counter_ready = 1;
+    g.counter_supported = 0;
+    if (![device supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) { return NO; }
+    id<MTLCounterSet> set = nil;
+    for (id<MTLCounterSet> cs in device.counterSets) {
+        if ([cs.name isEqualToString:MTLCommonCounterSetTimestamp]) { set = cs; break; }
+    }
+    if (!set) { return NO; }
+    for (int i = 0; i < 16; i++) {
+        MTLCounterSampleBufferDescriptor *d = [MTLCounterSampleBufferDescriptor new];
+        d.counterSet = set;
+        d.storageMode = MTLStorageModeShared;
+        d.sampleCount = 8;
+        NSError *err = nil;
+        g.counter_ring[i] = [device newCounterSampleBufferWithDescriptor:d error:&err];
+        if (!g.counter_ring[i]) { fprintf(stderr, "hopalong gpu: sample buffer error: %s\n", err ? err.localizedDescription.UTF8String : "?"); return NO; }
+    }
+    g.counter_supported = 1;
+    return YES;
+}
+
+uint64_t hopalong_gpu_counter_ns(int32_t which) {
+    switch (which) {
+        case 0: return atomic_load(&g_ctr_vertex_ns);
+        case 1: return atomic_load(&g_ctr_fragment_ns);
+        case 2: return atomic_load(&g_ctr_comp_v_ns);
+        default: return atomic_load(&g_ctr_comp_f_ns);
+    }
+}
+
+int32_t hopalong_gpu_set_counters(int32_t on) {
+    g.counter_on = on != 0 ? 1 : 0;
+    if (!g.counter_on) { return 0; }
+    id<MTLDevice> device = g.device ? g.device : MTLCreateSystemDefaultDevice();
+    if (!device) { return 0; }
+    return hop_ensure_counters(device) ? 1 : 0;
+}
+
 
 static BOOL hop_build_particles(id<MTLDevice> device) {
     if (g.lib && g.pipeline && g.pipeline_device == device) { return YES; }
@@ -328,6 +380,24 @@ static void hopalong_post_pass(void *ctx, void *mtl_device, void *mtl_cmd_buf,
     double point_px = span_px_x / (double)factor;
     if (point_px < 1.0) { point_px = 1.0; }
     u.point[3] = (float)point_px;
+    // Fragment-stage constants: UV transform, allowed point_coord y range, mask scale.
+    double sx = (double)u.point[0];
+    double sy = (double)u.point[1];
+    double ratio = (double)u.point[2];
+    double uv_sy = -(sy / ratio);
+    u.uv_rect[0] = (float)sx;
+    u.uv_rect[1] = (float)uv_sy;
+    u.uv_rect[2] = (float)(0.5 - 0.5 * sx);
+    u.uv_rect[3] = (float)(0.5 - 0.5 * uv_sy);
+    if (ratio < 1.0) {
+        u.limits[1] = (float)(0.5 - 0.5 * ratio);
+        u.limits[2] = (float)(0.5 + 0.5 * ratio);
+    } else {
+        u.limits[1] = -1.0f;
+        u.limits[2] = 2.0f;
+    }
+    u.limits[0] = 1.0f / u.params[3];
+    u.limits[3] = 0.0f;
 
     // Pass 1: accumulate linear particle light into the half-float offscreen texture.
     MTLRenderPassDescriptor *rpd1 = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -335,6 +405,18 @@ static void hopalong_post_pass(void *ctx, void *mtl_device, void *mtl_cmd_buf,
     rpd1.colorAttachments[0].loadAction = MTLLoadActionClear;
     rpd1.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
     rpd1.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLCounterSampleBuffer> csb = nil;
+    if (g.counter_on && hop_ensure_counters(device)) {
+        uint32_t cslot = g.counter_next;
+        g.counter_next = (cslot + 1u) % 16u;
+        csb = g.counter_ring[cslot];
+        MTLRenderPassSampleBufferAttachmentDescriptor *a1 = rpd1.sampleBufferAttachments[0];
+        a1.sampleBuffer = csb;
+        a1.startOfVertexSampleIndex = 0;
+        a1.endOfVertexSampleIndex = 1;
+        a1.startOfFragmentSampleIndex = 2;
+        a1.endOfFragmentSampleIndex = 3;
+    }
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd1];
     if (enc) {
         [enc setRenderPipelineState:g.pipeline];
@@ -355,6 +437,14 @@ static void hopalong_post_pass(void *ctx, void *mtl_device, void *mtl_cmd_buf,
     rpd2.colorAttachments[0].texture = target;
     rpd2.colorAttachments[0].loadAction = MTLLoadActionLoad;
     rpd2.colorAttachments[0].storeAction = MTLStoreActionStore;
+    if (csb) {
+        MTLRenderPassSampleBufferAttachmentDescriptor *a2 = rpd2.sampleBufferAttachments[0];
+        a2.sampleBuffer = csb;
+        a2.startOfVertexSampleIndex = 4;
+        a2.endOfVertexSampleIndex = 5;
+        a2.startOfFragmentSampleIndex = 6;
+        a2.endOfFragmentSampleIndex = 7;
+    }
     id<MTLRenderCommandEncoder> enc2 = [cb renderCommandEncoderWithDescriptor:rpd2];
     if (enc2) {
         [enc2 setRenderPipelineState:g.composite_pipeline];
@@ -370,6 +460,20 @@ static void hopalong_post_pass(void *ctx, void *mtl_device, void *mtl_cmd_buf,
         [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull done) {
             double sec = done.GPUEndTime - done.GPUStartTime;
             if (sec > 0.0) { atomic_store(&g_last_gpu_ns, (uint64_t)(sec * 1e9)); }
+            if (csb) {
+                NSData *sdata = [csb resolveCounterRange:NSMakeRange(0, 8)];
+                if (sdata && sdata.length >= 8u * sizeof(MTLCounterResultTimestamp)) {
+                    const MTLCounterResultTimestamp *ts = (const MTLCounterResultTimestamp *)sdata.bytes;
+                    uint64_t tv = ts[1].timestamp - ts[0].timestamp;
+                    uint64_t tf = ts[3].timestamp - ts[2].timestamp;
+                    uint64_t cv = ts[5].timestamp - ts[4].timestamp;
+                    uint64_t cf = ts[7].timestamp - ts[6].timestamp;
+                    atomic_store(&g_ctr_vertex_ns, tv);
+                    atomic_store(&g_ctr_fragment_ns, tf);
+                    atomic_store(&g_ctr_comp_v_ns, cv);
+                    atomic_store(&g_ctr_comp_f_ns, cf);
+                }
+            }
             dispatch_group_leave(grp);
         }];
     }

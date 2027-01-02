@@ -197,3 +197,39 @@ test "5x5 SIMD row path matches the scalar splat path at 2560x1440" {
         }
     }
 }
+
+test "3x3 SIMD row path matches the scalar splat path at 1280x720" {
+    provide { std.tasks.PoolTasks } {
+        let sim = HopalongSim.with_seed(206)
+        let u = build_uniforms(sim, 1280.0 / 720.0)
+        let fast = Rasterizer.new()
+        fast.render(sim, u, 1280, 720)
+        let slow = Rasterizer.new()
+        slow.scalar_rows = true
+        slow.render(sim, u, 1280, 720)
+        assert fast.pixels.len() == slow.pixels.len()
+        for i in 0..fast.pixels.len() {
+            if fast.pixels[i] != slow.pixels[i] { assert false; return }
+        }
+    }
+}
+
+test "7x7 SIMD row path matches the scalar splat path at 3840x2160" {
+    provide { std.tasks.PoolTasks } {
+        let sim = HopalongSim.with_seed(207)
+        sim.settings.points_per_subset = 1000
+        sim.settings.subset_count = 2
+        sim.settings.level_count = 2
+        sim.full_rebuild()
+        let u = build_uniforms(sim, 3840.0 / 2160.0)
+        let fast = Rasterizer.new()
+        fast.render(sim, u, 3840, 2160)
+        let slow = Rasterizer.new()
+        slow.scalar_rows = true
+        slow.render(sim, u, 3840, 2160)
+        assert fast.pixels.len() == slow.pixels.len()
+        for i in 0..fast.pixels.len() {
+            if fast.pixels[i] != slow.pixels[i] { assert false; return }
+        }
+    }
+}

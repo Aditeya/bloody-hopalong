@@ -5,7 +5,7 @@
 - Target: one app frame at 1280×720 points on a 2× display. That is 2560×1440 device pixels and 14,745,600 bytes per RGBA8 frame.
 - Default scene: 196,000 particles (7 levels × 7 subsets × 4000 points).
 - Machine: Apple M1 Pro (8 performance cores and 2 efficiency cores, 10 workers), macOS 27.2.1, Blood 0.0.19 release build, headless Metal host.
-- Code commit: `51f2a2a`.
+- Code commit: `0f0c968`.
 - Command: `blood build && ./bloody_hopalong --bench`.
 - Samples: 101 warmed frames for the main sections, 31 samples for each GPU sweep point and CPU band count.
 - Reference: 13.4 ms per frame (240 frames in 3.2 s, headless scripted run, before the parallel renderer).
@@ -16,19 +16,19 @@ Times are in microseconds.
 
 | Stage | p50 | p95 | p99 | Minimum |
 |-------|-----|-----|-----|---------|
-| CPU render (project + band sort + splat + tone) | 2097 | 2707 | 3039 | 1823 |
-| CPU clear + tone map (0 particles) | 839 | 1023 | 1200 | 753 |
-| CPU upload (`replace_image`) | 876 | 922 | 1161 | 860 |
-| CPU present (UI frame) | 1225 | 1560 | 1873 | 1175 |
-| CPU full frame (196k: render + upload + present) | 5236 | 7279 | 7464 | 4776 |
-| CPU floor frame (0 particles) | 3735 | 3841 | 3855 | 3282 |
+| CPU render (project + band sort + splat + tone) | 2235 | 2775 | 2975 | 1922 |
+| CPU clear + tone map (0 particles) | 885 | 1116 | 1403 | 777 |
+| CPU upload (`replace_image`) | 963 | 1377 | 1748 | 901 |
+| CPU present (UI frame) | 1216 | 1983 | 2839 | 1157 |
+| CPU full frame (196k: render + upload + present) | 5412 | 7652 | 8804 | 4810 |
+| CPU floor frame (0 particles) | 3795 | 4625 | 5030 | 3489 |
 | GPU send (pack + upload) | 0 | 0 | 1 | 0 |
-| GPU full frame (196k) | 1309 | 1369 | 1388 | 1250 |
+| GPU full frame (196k) | 1331 | 1679 | 1891 | 1284 |
 
-- Same-run CPU baseline: full frame p50 = 5236 µs (2.56× faster than the 13.4 ms reference; 1.53× faster than the 7989 µs full frame in the previous record).
-- The 196k GPU frame is 4.00× faster than the same-run CPU full frame (5236 µs / 1309 µs).
-- Write bandwidth: 25.6 GB/s for a 64 MiB fill with 16-byte stores on all workers in this run (26–34 GB/s across shared-host runs).
-- Host condition check: `present` p50 = 1225 µs, close to its 1175 µs minimum, so this run is clean.
+- Same-run CPU baseline: full frame p50 = 5412 µs (2.48× faster than the 13.4 ms reference).
+- The 196k GPU frame is 4.07× faster than the same-run CPU full frame (5412 µs / 1331 µs).
+- Write bandwidth: 31.4 GB/s for a 64 MiB fill with 16-byte stores on all workers in this run (26–34 GB/s across shared-host runs).
+- Host condition check: `present` p50 = 1216 µs, close to its 1157 µs minimum, so this run is clean. The shared host fluctuates; interleaved A/B tables below are the reliable comparison.
 
 ### CPU render stages
 
@@ -36,12 +36,12 @@ Inside `Rasterizer.render`, average / minimum over the 101 warmed renders:
 
 | Stage | Average (µs) | Minimum (µs) | Work |
 |-------|--------------|--------------|------|
-| Prep | 1 | 1 | fog LUT check, band map, kernel weights |
-| Project + band sort | 393 | 362 | 196,000 particles: rotate, perspective divide, fog lookup, cull, group 512-particle chunk splats by band |
-| Clear + splat | 1020 | 837 | clear 22 MB u16 accumulation, add 165,540 splats × 5 rows × 5 taps × 3 channels |
-| Tone map | 674 | 636 | map 3.69M pixels through the 64K LUT to RGBA8 |
+| Prep | 2 | 1 | fog LUT check, band map, kernel weights |
+| Project + band sort | 457 | 367 | 196,000 particles: rotate, perspective divide, fog lookup, cull, group 512-particle chunk splats by band |
+| Clear + splat | 1099 | 799 | clear 22 MB u16 accumulation, add 165,540 splats × 5 rows × 5 taps × 3 channels |
+| Tone map | 837 | 656 | map 3.69M pixels through the 64K LUT to RGBA8 |
 
-The minimum stage times sum to 1836 µs, which matches the 1823 µs minimum render.
+The minimum stage times sum to 1823 µs; the render minimum is 1922 µs in the same run.
 
 ### CPU band sweep
 
@@ -49,13 +49,24 @@ Render only, 196,000 particles, 31 samples:
 
 | Band count | p50 (µs) | p95 (µs) |
 |------------|----------|----------|
-| 10 | 2457 | 2699 |
-| 20 | 2207 | 2399 |
-| 35 | 2067 | 2318 |
-| 50 | 2041 | 2257 |
-| 70 | 2092 | 2282 |
+| 10 | 2795 | 3393 |
+| 20 | 2252 | 2647 |
+| 35 | 2336 | 2734 |
+| 50 | 2194 | 2435 |
+| 70 | 2363 | 2682 |
 
 The default band count is five bands for each worker (50 bands on 10 workers). Smaller bands keep each band's accumulation slice cache-friendly and give 50 independent band tasks for load balance.
+
+### 4K CPU render (SIMD vs scalar 7x7 kernel)
+
+Render only, 3840×2160 buffer, 196,000 particles, 31 samples. The 4K buffer height gives a 7×7 splat grid (7 taps per axis), which uses the SIMD row path; `scalar_rows` forces the scalar fallback.
+
+| Path | p50 (µs) | p95 (µs) | Minimum (µs) |
+|------|----------|----------|--------------|
+| SIMD rows (7×7) | 3623 | 4887 | 3138 |
+| Scalar fallback | 5213 | 6981 | 4552 |
+
+SIMD rows cut the 4K render p50 by 30% and its minimum by 31%. Tests check bit-exact equality with the scalar path at 1280×720 (3×3), 2560×1440 (5×5), and 3840×2160 (7×7).
 
 ### GPU particle sweep
 
@@ -63,13 +74,32 @@ Full frame (send + scene step + present) and command-buffer GPU time, 31 samples
 
 | Particles | Sets × points | Frame p50 (µs) | Frame p95 (µs) | Frame p99 (µs) | GPU pass p50 (µs) | GPU pass p95 (µs) |
 |-----------|---------------|----------------|----------------|----------------|-------------------|-------------------|
-| 196,000 | 7 × 7 × 4,000 | 1389 | 1469 | 1483 | 1055 | 1106 |
-| 490,000 | 7 × 7 × 10,000 | 2286 | 2359 | 2385 | 1967 | 2020 |
-| 980,000 | 7 × 7 × 20,000 | 4146 | 4315 | 4316 | 3818 | 3970 |
-| 2,450,000 | 7 × 7 × 50,000 | 5574 | 5765 | 5832 | 5208 | 5448 |
-| 5,000,000 (UI maximum) | 10 × 10 × 50,000 | 7029 | 7387 | 7422 | 6665 | 6962 |
+| 196,000 | 7 × 7 × 4,000 | 1407 | 1618 | 1853 | 1062 | 1347 |
+| 490,000 | 7 × 7 × 10,000 | 2297 | 2734 | 2751 | 1988 | 2316 |
+| 980,000 | 7 × 7 × 20,000 | 4162 | 4624 | 4658 | 3818 | 4286 |
+| 2,450,000 | 7 × 7 × 50,000 | 5865 | 6714 | 7140 | 5512 | 6203 |
+| 5,000,000 (UI maximum) | 10 × 10 × 50,000 | 6607 | 6929 | 6934 | 6197 | 6548 |
 
-Both the 2.45M and 5M frames have p95 below the 16.7 ms period of a 60 Hz display (5.8 ms and 7.4 ms).
+Both the 2.45M and 5M frames have p95 below the 16.7 ms period of a 60 Hz display (6.7 ms and 6.9 ms).
+
+### GPU stage profile (Metal timestamps)
+
+The particle render pass and the composite render pass attach a shared timestamp counter sample buffer at the stage boundaries (`startOfVertexSampleIndex`, `endOfVertexSampleIndex`, `startOfFragmentSampleIndex`, `endOfFragmentSampleIndex`). Each timestamp pair gives the vertex-stage span and fragment-stage span of that pass. `composite` is the composite pass vertex plus fragment span; `gpu-pass` is the whole command-buffer GPU time. Counters are enabled only for this section; hardware sampling events are inserted, so these numbers are for attribution (they run within noise of the counter-free sweep above). Median over 15 samples, microseconds:
+
+| Particles | Vertex stage (µs) | Fragment stage (µs) | Composite pass (µs) | GPU pass (µs) |
+|-----------|-------------------|---------------------|---------------------|---------------|
+| 196,000 | 384 | 310 | 124 | 1055 |
+| 490,000 | 1013 | 780 | 174 | 2009 |
+| 980,000 | 1909 | 1722 | 212 | 3925 |
+| 2,450,000 | 1442 | 3558 | 132 | 5214 |
+| 5,000,000 | 1634 | 4429 | 118 | 6275 |
+
+What the split shows:
+
+- At 196k–980k particles the vertex-stage span and fragment-stage span are about equal (for example 1909 and 1722 µs at 980k).
+- At 2.45M and 5M the fragment stage dominates (3558 vs 1442 µs at 2.45M; 4429 vs 1634 µs at 5M).
+- The vertex-stage span grows with the point's pixel footprint even though per-vertex ALU work is constant; on this tile-based GPU the span between the start and end of vertex sampling includes point-primitive binning/setup, which shrinks as the accumulation factor shrinks the point size (5 px at full resolution, 2.5 px at half, 1.25 px at quarter).
+- The composite pass is 118–212 µs, and the remaining GPU pass time is the host UI pass (about 0.6 ms) plus barriers.
 
 ### Long-run memory stability
 
@@ -90,9 +120,13 @@ A real wall-clock soak ran the windowed app (`./bloody_hopalong --seed 42`, defa
 - The largest 30 s rise was a 4.2 MB transient; it returned to the plateau before the next sample.
 - The process ran for 1805 s and ended with SIGTERM from the timer (`exit=143`), with no errors in its log.
 
-## Interleaved A/B check
+## Interleaved A/B checks
 
-The shared host is noisy, so old (`e416604`) and new (`51f2a2a`) binaries ran in four alternating pairs on `--bench`. Median of the four runs:
+The shared host is noisy, so changes are validated with alternating pairs of binaries on `--bench`.
+
+### CPU fast path (`e416604` → `51f2a2a`)
+
+Four alternating pairs; median of the four runs:
 
 | Metric | Before (µs) | After (µs) | Change |
 |--------|-------------|------------|--------|
@@ -103,16 +137,36 @@ The shared host is noisy, so old (`e416604`) and new (`51f2a2a`) binaries ran in
 | CPU floor frame p50 | 4131 | 3763 | −9% |
 | CPU upload p50 | 900 | 899 | unchanged |
 | CPU present p50 | 1208 | 1212 | unchanged |
-| GPU full frame p50 (196k) | 1310 | 1319 | unchanged within noise |
 
-GPU particle math changed little at 196k because the fixed UI pass dominates there. At 2.45M and 5M particles, the fast-distance vertex path cut the GPU pass by about 6% and 3.5% (for example 5655 → 5267 µs at 2.45M in three-run medians before the final sweep format change).
+### GPU fragment uniform hoisting (`51f2a2a` → `0f0c968`)
+
+Four alternating pairs; median of the four runs. `sN` is the GPU pass p50 of sweep point N; `frN` is the fragment-stage span from the Metal stage profile.
+
+| Metric | Before (µs) | After (µs) | Change |
+|--------|-------------|------------|--------|
+| Sweep pass 196k | 1078 | 1055 | −2.2% |
+| Sweep pass 490k | 2052 | 2007 | −2.2% |
+| Sweep pass 980k | 3982 | 3884 | −2.5% |
+| Sweep pass 2.45M | 5638 | 5440 | −3.5% |
+| Sweep pass 5M | 6976 | 6268 | −10.2% |
+| Fragment stage 2.45M | 3901 | 3664 | −6.1% |
+| Fragment stage 5M | 5208 | 4536 | −12.9% |
+
+The rendered frame differs from the previous shader by a mean of 0.0013 channel levels. The earlier fast-distance vertex change cut the GPU pass by about 6% at 2.45M and 3.5% at 5M; that measurement is kept in the `51f2a2a` record above.
 
 ## Changes that gave the speedup
 
-### Current fast path (commit `51f2a2a`)
+### GPU counters, fragment uniforms, and wider SIMD kernels (commit `0f0c968`)
+
+1. Metal stage-boundary timestamps: a shared `MTLCounterSampleBuffer` (timestamp counter set) is attached to the particle and composite render passes at the four stage-boundary indices. The completion handler resolves the buffer and stores the vertex, fragment, and composite spans. `--bench` prints a dedicated stage profile; counters stay off during the normal sweep.
+2. Fragment uniform hoisting: the host precomputes the UV scale/bias, the allowed `point_coord.y` range, and the mask inverse scale into two new uniform vectors (`uv_rect`, `limits`). The fragment shader drops per-fragment divisions and the `params` varying (`VOut` shrinks from 48 to 32 bytes); it computes `a * a * tint` since the sprite stores equal luminance in every channel. Result: −10% GPU pass at 5M, −3.5% at 2.45M, −2.2% at 196k.
+3. The SIMD row splat path now covers square 3×3 (720p buffers), 5×5 (1440p), and 7×7 (4K) kernels. The 7×7 row is two 16-lane `u16x16` adds (five pixels then two pixels at +15 lanes) over rows padded by 32 u16 lanes. Each width has an unrolled row loop with a fixed weight array so weight loads have no bounds checks. 4K CPU render p50 drops from 5213 to 3623 µs.
+4. `fast_distance_sq` in `gpu.blood` mirrors the shader's fast distance for tests: over distances 1e-3..1e4 the worst relative error is 4.7e-6 and the default-density fog error stays below 5e-5. Tests assert those bounds, clamp/finite edge cases, and that the shader source still holds the constant and two Newton steps.
+
+### CPU fast path (commit `51f2a2a`)
 
 1. Projection workers group each 512-particle chunk's visible splats into per-band slices in the chunk header. Band workers read only the slice for their band. This removes the serial count pass, prefix sum, and scatter pass (about 1.0 ms single-threaded) and the global bucket array; projection walls carry the small per-chunk counting sort.
-2. The 5×5 splat grid uses SIMD row adds. A row of five taps is 15 u16 channels (5 pixels × 3 channels); accumulation rows carry 16 extra u16 of padding so one 16-lane load, saturating add, and store updates the whole row. The nine kernel rows' weights come from a fixed 25-entry array; the five rows are unrolled. The test `5x5 SIMD row path matches the scalar splat path at 2560x1440` checks bit-exact equality with the scalar loop, which stays for other radii.
+2. The 5×5 splat grid uses SIMD row adds (the next pass generalizes this to 3×3, 5×5, and 7×7). A row of five taps is 15 u16 channels (5 pixels × 3 channels); accumulation rows carry padding past the last pixel so one 16-lane load, saturating add, and store updates the whole row. The nine kernel rows' weights come from a fixed 25-entry array; the five rows are unrolled. The test `5x5 SIMD row path matches the scalar splat path at 2560x1440` checks bit-exact equality with the scalar loop, which stays for other radii.
 3. `@overflow(wrap)` on `Rasterizer.render` removes checked-arithmetic branches from the projection, splat, and tone-map loops. Saturation uses inline `min<u32>` instead of `std.u16.saturating_add`, which compiled to an out-of-line function call in each tap (three calls per tap; removing those calls cut render p50 from about 4.4 ms to 3.1 ms before the SIMD row path).
 4. A row-to-band lookup table replaces integer division in the per-splat band range math.
 5. The tone map writes one 32-bit store for each pixel (`store_u32_le_slice`) instead of four byte stores. Clear + tone map dropped from 1276 to about 840 µs.
@@ -151,7 +205,7 @@ For the CPU path:
   - Loop and scene step: the rest (about 0.8 ms).
 - The upload and the present are calls inside the `pkg/ui` host. The app cannot show a new frame without them.
 - Render stages at 196k: projection 0.39 ms, splat 1.02 ms, tone map 0.67 ms (averages; minima 0.36, 0.84, 0.64 ms).
-- Splat phase: 165,540 splats × 5 rows = about 828,000 row updates. Each row update is 15 scalar multiplies, one 16-lane vector add, one 32-byte load and store, and a few bounds checks. At 0.84 ms minimum that is about 1.0 ns per row across 10 workers.
+- Splat phase: 165,540 splats × 5 rows = about 828,000 row updates. Each row update is 15 scalar multiplies, one 16-lane vector add, one 32-byte load and store, and a few bounds checks. At 0.80 ms minimum that is about 1.0 ns per row across 10 workers.
 - Tone phase: 22.3 MB accumulation read plus 14.7 MB RGBA8 write in 0.64 ms is about 58 GB/s effective, close to what the shared memory system gives the cores; the 64K LUT stays in L1/L2.
 - Projection phase: 196,000 particles with rotate, perspective divide, bounds, fog lookup, cull, and per-chunk band grouping in 0.36–0.39 ms.
 
@@ -159,7 +213,8 @@ For the GPU path:
 
 - The UI present pass alone measures about 0.61 ms of GPU time; clear plus composite adds about 0.085 ms.
 - Particles add 0.44 ms at 196k (1055 µs total pass), 4.6 ms at 2.45M (5208 µs), and 6.0 ms at 5M (6665 µs).
-- The vertex stage is ALU-bound at high counts: removing fog and tint math cut the pass by about 18% at 2.45M and 11% at 5M. Replacing `length()` with the fast distance saved about 6% at 2.45M and 3.5% at 5M. Removing the fragment texture sample or the alpha test did not change the pass measurably. Restricting the accumulation write mask to RGB made 980k–5M slower by 3–5% and was reverted.
+- Stage profiles show the fragment stage dominating at 2.45M and 5M (3558 vs 1442 µs and 4429 vs 1634 µs), while vertex and fragment are about equal from 196k to 980k. Hoisting uniform math out of the fragment shader cut the 5M GPU pass by 10% and its fragment stage by 13%.
+- Removing the fragment texture sample or the alpha test did not change the pass measurably. Restricting the accumulation write mask to RGB made 980k–5M slower by 3–5% and was reverted. A half-precision `length` variant culled particles and was rejected.
 - Adaptive accumulation resolution (full up to 2M, half above 2M, quarter above 4M) is the main lever at scale; the point size follows `scale / factor`.
 
 ## GPU prototype
@@ -211,6 +266,6 @@ This suite does not measure GPU or CPU frame rendering, so its numbers do not co
 
 - No measurement can show absolute optimality. These numbers are measured lower bounds for this pipeline on this machine.
 - Frame times vary with CPU frequency, GPU frequency, and background load. The benchmark prints p50, p95, p99, and minimum for each stage. Single-run comparisons on this shared host can mislead; the A/B table above uses four alternating pairs.
-- Vertex and fragment time are not separated with Metal timestamps. The benchmark prints command-buffer GPU time (`gpu-pass` p50/p95 over the sampled frames) for each sweep point, and the frame time includes it.
+- Metal stage-boundary timestamps split the particle pass into vertex-stage and fragment-stage spans on devices that support `MTLCounterSamplingPointAtStageBoundary` (the M1 Pro exposes only the timestamp counter set, not StageUtilization). The spans include rasterization/bin setup between the sampling points, so they attribute time between stages rather than isolating shader ALU cycles. Without that support the bench prints `gpu stage profile: skipped`.
 - When the shared host is busy, `present` p50 rises far above its ~1.2 ms minimum and all frame times become unreliable. `--bench` prints a warning when `present` p50 is more than 3× its minimum or more than 3 ms above it; check the `present` p50 before you record a run.
-- The GPU fast-distance approximation is validated by the parity comparison above, not by a bit-exact per-value test.
+- The GPU fast-distance approximation is validated by per-value tests of the mirrored Blood function (`fast_distance_sq`) and a shader-source sync check, plus the CPU/GPU parity comparison; the shader itself is not executed in a per-value unit test.
