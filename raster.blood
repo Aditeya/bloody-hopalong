@@ -119,6 +119,7 @@ pub fn Rasterizer.render(mut r: Rasterizer, sim: HopalongSim, uniforms: Uniforms
         }
     }
     let fog_lut: [f32; 2048] = r.fog
+    let spawn_z = wrap_spawn_z(sim.settings.level_count)
 
     let m = uniforms.view_proj
     let m00 = m.x_axis.x
@@ -201,6 +202,8 @@ pub fn Rasterizer.render(mut r: Rasterizer, sim: HopalongSim, uniforms: Uniforms
             let end = std.num.min<u64>(start + CHUNK_POINTS, n_total)
             let (sin_r, cos_r) = std.f32.sin_cos(sim.particle_sets[si].z_rotation)
             let z = sim.particle_sets[si].z_position
+            // Sets that wrapped to the far plane fade in from zero instead of popping in.
+            let fade = wrap_fade(z, spawn_z)
             let c = sim.particle_sets[si].cached_color
             let lin_r = ui.srgb_u8_to_linear(c[0]) * EXPOSURE * ACCUM_SCALE.to_f32()
             let lin_g = ui.srgb_u8_to_linear(c[1]) * EXPOSURE * ACCUM_SCALE.to_f32()
@@ -236,7 +239,7 @@ pub fn Rasterizer.render(mut r: Rasterizer, sim: HopalongSim, uniforms: Uniforms
                 let ey = ryr - cam_y
                 let dist = std.f32.sqrt(ex * ex + ey * ey + dz * dz)
                 let fi = std.num.min<u64>((dist * 0.5).to_u64(), 2047)
-                let fog = fog_lut[fi]
+                let fog = fog_lut[fi] * fade
                 if fog * EXPOSURE < MIN_VISIBLE { continue }
                 tmp[nvis] = Splat {
                     x: cx.to_i32()

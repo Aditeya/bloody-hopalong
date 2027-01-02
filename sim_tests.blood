@@ -584,3 +584,42 @@ test "sealook keeps only blue-violet, yellow, and gray particle colors" {
     sim.reset_defaults()
     assert !sim.settings.sealook
 }
+
+test "wrap fade is zero at the far plane and reaches one before the camera" {
+    let spawn7 = wrap_spawn_z(7)
+    assert spawn7 == -3600.0
+    // Zero at and behind the spawn plane, half at half distance, one at full distance.
+    assert wrap_fade(spawn7, spawn7) == 0.0
+    assert wrap_fade(spawn7 - 100.0, spawn7) == 0.0
+    assert std.f32.abs(wrap_fade(spawn7 + WRAP_FADE_DIST * 0.5, spawn7) - 0.5) < 0.001
+    assert wrap_fade(spawn7 + WRAP_FADE_DIST, spawn7) == 1.0
+    assert wrap_fade(0.0, spawn7) == 1.0
+    // Strictly increasing across the fade region.
+    let prev = 0.0
+    for i in 1..100u64 {
+        let z = spawn7 + WRAP_FADE_DIST * i.to_f32() / 100.0
+        let f = wrap_fade(z, spawn7)
+        assert f > prev
+        prev = f
+    }
+    // One-level scenes fade over half their travel to the camera and reach full brightness.
+    let spawn1 = wrap_spawn_z(1)
+    assert spawn1 == 0.0
+    let d1 = wrap_fade_dist(spawn1)
+    assert d1 > 0.0 && d1 <= 375.0
+    assert wrap_fade(spawn1 + d1, spawn1) == 1.0
+    assert wrap_fade(SCALE_FACTOR * 0.5, spawn1) == 1.0
+    // Non-finite input stays visible rather than culling the set.
+    assert wrap_fade(std.f32.NAN, spawn7) == 1.0
+    // A set that passes the camera wraps to the spawn plane with fade near zero.
+    let sim = HopalongSim.with_seed(305)
+    let spawn = wrap_spawn_z(sim.settings.level_count)
+    let cam = sim.camera_z
+    sim.particle_sets[0].z_position = cam + 1.0
+    sim.update(0.001)
+    let z = sim.particle_sets[0].z_position
+    assert z >= spawn && z < spawn + 10.0
+    assert wrap_fade(z, spawn) < 0.01
+    // Replays stay deterministic: the fade depends only on position.
+    assert wrap_fade(spawn + 300.0, spawn) == wrap_fade(spawn + 300.0, spawn)
+}

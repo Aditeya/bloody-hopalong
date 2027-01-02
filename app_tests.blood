@@ -953,7 +953,8 @@ test "cpu and gpu match brightness and fog with fixed seed and camera" {
         st.sim.full_rebuild()
         st.sim.replace_set_points(0, [[0.0, 0.0]])
         st.sim.particle_sets[0].z_rotation = 0.0
-        st.sim.particle_sets[0].z_position = 0.0
+        // Past the wrap fade-in for a one-level scene so fade = 1 on both renderers.
+        st.sim.particle_sets[0].z_position = WRAP_FADE_DIST * 0.5
         st.sim.particle_sets[0].cached_color = [255u8, 80u8, 20u8, 255u8]
         st.sim.camera_z = 1500.0
         // CPU reference frame with the same seed, camera, and particle.

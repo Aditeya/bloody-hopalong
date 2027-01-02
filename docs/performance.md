@@ -262,12 +262,12 @@ On current code with deterministic orbit shape, a headless 2560×1440 comparison
 
 | Metric | CPU | GPU |
 |--------|-----|-----|
-| Mean absolute channel difference (GPU vs CPU) | 4.87 levels | |
-| Lit pixels (channel > 16) | 28.91% | 28.75% |
-| Lit pixels shared with CPU | | 90.1% of CPU lit |
-| Mean brightness ratio (GPU / CPU) | | 0.971 |
+| Mean absolute channel difference (GPU vs CPU) | 4.85 levels | |
+| Lit pixels (channel > 16) | 28.57% | 28.46% |
+| Lit pixels shared with CPU | | 90.0% of CPU lit |
+| Mean brightness ratio (GPU / CPU) | | 0.972 |
 
-These values are unchanged after the fast-distance and precomputed-linear-color changes. The automated test `gpu frame matches cpu frame for a fixed seeded scene` compares a frozen 196k scene at 640×360 and asserts a mean channel difference below 18 levels and lit overlap above 60% (observed 13.2 levels and 87.4%). The 2560×1440 CPU and GPU PNGs were also compared by eye: they show the same orbit pattern, colors, particle positions, soft halo, and brightness.
+These values are on current code with the fast-distance vertex path, precomputed-linear-color metadata, and the far-wrap fade-in (a returned set fades from zero over its first 900 units of travel; the GPU applies the same fade through metadata alpha). The automated test `gpu frame matches cpu frame for a fixed seeded scene` compares a frozen 196k scene at 640×360 and asserts a mean channel difference below 18 levels and lit overlap above 60% (observed 13.2 levels and 87.4%). The 2560×1440 CPU and GPU PNGs were also compared by eye: they show the same orbit pattern, colors, particle positions, soft halo, and brightness.
 
 ## Rust reference benchmark
 
@@ -295,3 +295,4 @@ This suite does not measure GPU or CPU frame rendering, so its numbers do not co
 - Metal stage-boundary timestamps split the particle pass into vertex-stage and fragment-stage spans on devices that support `MTLCounterSamplingPointAtStageBoundary` (the M1 Pro exposes only the timestamp counter set, not StageUtilization). The spans include rasterization/bin setup between the sampling points, so they attribute time between stages rather than isolating shader ALU cycles. Without that support the bench prints `gpu stage profile: skipped`.
 - When the shared host is busy, `present` p50 rises far above its ~1.2 ms minimum and all frame times become unreliable. `--bench` prints a warning when `present` p50 is more than 3× its minimum or more than 3 ms above it; check the `present` p50 before you record a run.
 - The GPU fast-distance approximation is validated by per-value tests of the mirrored Blood function (`fast_distance_sq`) and a shader-source sync check, plus the CPU/GPU parity comparison; the shader itself is not executed in a per-value unit test.
+- CPU/GPU parity is a sampled comparison (mean channel difference and lit overlap), not a per-pixel bit-exact check; sprite sampling and fast math differ slightly between the two renderers.

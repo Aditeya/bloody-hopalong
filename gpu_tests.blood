@@ -70,7 +70,8 @@ test "pack_gpu_meta writes eight floats per set" {
         assert std.f32.abs(out[o + 4] - ui.srgb_u8_to_linear(c[0]) * EXPOSURE) < 0.0001
         assert std.f32.abs(out[o + 5] - ui.srgb_u8_to_linear(c[1]) * EXPOSURE) < 0.0001
         assert std.f32.abs(out[o + 6] - ui.srgb_u8_to_linear(c[2]) * EXPOSURE) < 0.0001
-        assert out[o + 7] == 1.0
+        let spawn_z = wrap_spawn_z(sim.settings.level_count)
+        assert std.f32.abs(out[o + 7] - wrap_fade(ps.z_position, spawn_z)) < 0.0001
     }
     assert out[0] == 12.5
     assert std.f32.abs(out[1] - std.f32.sin(0.5)) < 0.0001
@@ -87,6 +88,7 @@ test "pack_gpu_meta_with writes explicit shared snapshot offsets" {
     for si in 0..sim.particle_sets.len() {
         assert sim.particle_sets[si].baked_slot == sim.latest_baked_slot
     }
+    let spawn_z = wrap_spawn_z(sim.settings.level_count)
     let offsets = std.Vec.filled<u32>(sim.particle_sets.len(), 0u32)
     let pps = sim.settings.points_per_subset.to_u32()
     // Default layout: subset i at offset i * pps; sets with the same subset share it.
@@ -100,6 +102,11 @@ test "pack_gpu_meta_with writes explicit shared snapshot offsets" {
     assert out[8 + 3] == pps.to_f32()
     let sets = sim.settings.subset_count
     assert out[sets * 8 + 3] == 0.0
+    // Alpha carries the wrap fade for every set.
+    for si in 0..sim.particle_sets.len() {
+        let ps = sim.particle_sets[si]
+        assert std.f32.abs(out[si * 8 + 7] - wrap_fade(ps.z_position, spawn_z)) < 0.0001
+    }
 }
 
 test "wrap shares a snapshot slot instead of copying point storage" {
