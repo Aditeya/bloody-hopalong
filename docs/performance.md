@@ -120,6 +120,32 @@ A real wall-clock soak ran the windowed app (`./bloody_hopalong --seed 42`, defa
 - The largest 30 s rise was a 4.2 MB transient; it returned to the plateau before the next sample.
 - The process ran for 1805 s and ended with SIGTERM from the timer (`exit=143`), with no errors in its log.
 
+## Before and after (e416604 → 6fa9949)
+
+Five alternating pairs of the pre-optimization binary (`e416604`) and the current binary (`6fa9949`) on `--bench`, median of the per-run p50 values. The shared host was busy during this run (see the higher CPU medians than the clean recorded run above), so the relative deltas are the signal; upload and present are host calls inside `pkg/ui` and stay flat.
+
+| Metric | Before (µs) | After (µs) | Change |
+|--------|-------------|------------|--------|
+| CPU render p50 | 4548 | 2308 | −49% |
+| CPU render minimum | 3902 | 1905 | −51% |
+| CPU clear + tone map p50 | 1302 | 908 | −30% |
+| CPU full frame p50 | 8153 | 5319 | −35% |
+| CPU full frame minimum | 6879 | 4720 | −31% |
+| CPU floor frame p50 | 4201 | 3816 | −9% |
+| CPU upload p50 | 979 | 982 | +0.3% |
+| CPU present p50 | 1226 | 1273 | +4% (noise) |
+| 4K CPU render p50 | 8771 | 3569 | −59% |
+| GPU pass 196k p50 | 1080 | 1062 | −2% |
+| GPU pass 490k p50 | 2150 | 2045 | −5% |
+| GPU pass 980k p50 | 4227 | 4192 | −1% |
+| GPU pass 2.45M p50 | 5742 | 5535 | −4% |
+| GPU pass 5M p50 | 7248 | 6571 | −9% |
+| GPU frame 5M p50 | 7590 | 7085 | −7% |
+
+- The 4K before number is the old scalar renderer. After uses the SIMD row path; in the same runs the after binary's forced-scalar fallback measured 5167 µs, so SIMD alone is 5167 → 3569 µs (−31%) while the full before → after change is −59%.
+- The 196k–980k GPU pass gains come from the fragment uniform hoisting and fast vertex distance (about 2–5% each); 2.45M and 5M gain 4% and 9%. GPU frame p50 falls 3–7% across the sweep.
+- Metal stage-boundary timestamps after the change put the 5M GPU pass at 1,648 µs vertex + 4,477 µs fragment + 122 µs composite + 239 µs other; the fragment stage dominates at scale.
+
 ## Interleaved A/B checks
 
 The shared host is noisy, so changes are validated with alternating pairs of binaries on `--bench`.
