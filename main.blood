@@ -16,7 +16,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.F
             return bench.run(seed)
         }
     }
-    provide { ui.WindowHost, ThemeProbe, std.tasks.PoolTasks, GpuParticles } {
+    provide { ui.WindowHost, ThemeProbe, std.tasks.PoolTasks, GpuParticles, LiveFrameSym } {
         run(opts)
     }
 }

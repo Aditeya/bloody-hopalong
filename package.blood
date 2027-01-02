@@ -11,7 +11,7 @@ Package {
         Dep { name: "image", source: .Blood }
     ]
     ffi: Ffi {
-        symbols: ["hopalong_system_is_dark", "hopalong_gpu_available", "hopalong_gpu_prewarm", "hopalong_gpu_accum_scale", "hopalong_gpu_last_ns", "hopalong_gpu_attach", "hopalong_gpu_set_sprite", "hopalong_gpu_configure", "hopalong_gpu_set_points", "hopalong_gpu_frame", "hopalong_set_app_icon", "hopalong_gpu_set_counters", "hopalong_gpu_counter_ns"]
+        symbols: ["hopalong_system_is_dark", "hopalong_gpu_available", "hopalong_gpu_prewarm", "hopalong_gpu_accum_scale", "hopalong_gpu_last_ns", "hopalong_gpu_attach", "hopalong_gpu_set_sprite", "hopalong_gpu_configure", "hopalong_gpu_set_points", "hopalong_gpu_frame", "hopalong_set_app_icon", "hopalong_set_app_name", "hopalong_live_watch", "hopalong_live_frame", "hopalong_content_size", "hopalong_gpu_set_counters", "hopalong_gpu_counter_ns"]
         macos: Link {
             c_sources: ["ffi/theme_mac.m", "ffi/gpu_mac.m"]
             c_flags: ["-fobjc-arc"]

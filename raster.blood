@@ -505,6 +505,152 @@ pub fn Rasterizer.render(mut r: Rasterizer, sim: HopalongSim, uniforms: Uniforms
 
 
 
+/// Single-threaded twin of `Rasterizer.render` for the modal live callback, where exported C
+/// callbacks cannot use `std.tasks.Tasks`. Projects and splats every point directly into a
+/// full-frame scalar accumulation buffer, then tone-maps once. Bit-exact with the parallel
+/// banded path (same projection, fog, weights, accumulation order, and tone curve).
+@overflow(wrap)
+pub fn Rasterizer.render_serial(mut r: Rasterizer, sim: HopalongSim, uniforms: Uniforms, buf_w: u64, buf_h: u64) {
+    let rw = std.num.max<u64>(buf_w, 64)
+    let rh = std.num.max<u64>(buf_h, 36)
+    r.ensure(rw, rh)
+    let total = rw * rh
+    let density = uniforms.fog_density
+    if density != r.fog_density {
+        r.fog_density = density
+        for i in 0..2048 {
+            r.fog[i] = std.f32.exp(-density * (i.to_f32() * 2.0))
+        }
+    }
+    let fog_lut: [f32; 2048] = r.fog
+    let spawn_z = wrap_spawn_z(sim.settings.level_count)
+    let m = uniforms.view_proj
+    let m00 = m.x_axis.x
+    let m10 = m.y_axis.x
+    let m20 = m.z_axis.x
+    let m30 = m.w_axis.x
+    let m01 = m.x_axis.y
+    let m11 = m.y_axis.y
+    let m21 = m.z_axis.y
+    let m31 = m.w_axis.y
+    let m03 = m.x_axis.w
+    let m13 = m.y_axis.w
+    let m23 = m.z_axis.w
+    let m33 = m.w_axis.w
+    let cam_x = uniforms.camera_pos.x
+    let cam_y = uniforms.camera_pos.y
+    let cam_z = uniforms.camera_pos.z
+    let max_points = uniforms.points_per_subplot.to_u64()
+    let (rx, ry) = splat_radius(rw, rh, sim.effective_particle_scale())
+    let rx_i = rx.to_i64()
+    let ry_i = ry.to_i64()
+    let rw_i = rw.to_i64()
+    let rh_i = rh.to_i64()
+    let rw_f = rw.to_f32()
+    let rh_f = rh.to_f32()
+    let row_stride = rw * 3 + 32
+    let acc_total = rh * row_stride
+    if r.accum.len() < acc_total {
+        r.accum = std.Vec.filled<u16>(acc_total, 0u16)
+    }
+    let acc: [u16] = r.accum.slice_mut(0, acc_total)
+    for i in 0..acc.len() { acc[i] = 0u16 }
+    let kernel = r.sprite.kernel_weights(rw_f, rh_f, rx, ry)
+    let kw = std.Vec.filled<u32>(kernel.len(), 0u32)
+    for i in 0..kernel.len() { kw[i] = quant_weight(kernel[i]) }
+    let kw_r: [u32] = kw.view_of()
+    let cols = (rx * 2 + 1).to_i64()
+    let tap_cols = rx * 2 + 1
+    for si in 0..sim.particle_sets.len() {
+        let set_state = sim.particle_sets[si]
+        let has_snapshot = set_state.baked_slot < sim.baked_orbits.len()
+            && set_state.subset_index < sim.baked_orbits[set_state.baked_slot].subsets.len()
+        let pts_all = if has_snapshot {
+            sim.baked_orbits[set_state.baked_slot].subsets[set_state.subset_index].view_of()
+        } else {
+            sim.orbit_subsets[0].view_of()
+        }
+        let n_total = std.num.min<u64>(pts_all.len(), max_points)
+        let (sin_r, cos_r) = std.f32.sin_cos(set_state.z_rotation)
+        let z = set_state.z_position
+        let fade = wrap_fade(z, spawn_z)
+        let c = set_state.cached_color
+        let lin_r = ui.srgb_u8_to_linear(c[0]) * EXPOSURE * ACCUM_SCALE.to_f32()
+        let lin_g = ui.srgb_u8_to_linear(c[1]) * EXPOSURE * ACCUM_SCALE.to_f32()
+        let lin_b = ui.srgb_u8_to_linear(c[2]) * EXPOSURE * ACCUM_SCALE.to_f32()
+        let sin_term_x = -m00 * sin_r + m10 * cos_r
+        let cos_term_x = m00 * cos_r + m10 * sin_r
+        let sin_term_y = -m01 * sin_r + m11 * cos_r
+        let cos_term_y = m01 * cos_r + m11 * sin_r
+        let sin_term_w = -m03 * sin_r + m13 * cos_r
+        let cos_term_w = m03 * cos_r + m13 * sin_r
+        let kx = m20 * z + m30
+        let ky = m21 * z + m31
+        let kclip = m23 * z + m33
+        let dz = z - cam_z
+        for pi in 0..n_total {
+            let pt = pts_all[pi]
+            let px = pt[0]
+            let py = pt[1]
+            let clip_w = cos_term_w * px + sin_term_w * py + kclip
+            if clip_w <= 0.0001 { continue }
+            let clip_x = cos_term_x * px + sin_term_x * py + kx
+            let clip_y = cos_term_y * px + sin_term_y * py + ky
+            let inv_w = 1.0 / clip_w
+            let ndc_x = clip_x * inv_w
+            let ndc_y = clip_y * inv_w
+            if ndc_x < -1.02 || ndc_x > 1.02 || ndc_y < -1.02 || ndc_y > 1.02 { continue }
+            let cx = std.f32.round((ndc_x * 0.5 + 0.5) * rw_f).to_i64()
+            let cy = std.f32.round((0.5 - ndc_y * 0.5) * rh_f).to_i64()
+            if cx < rx_i || cx >= rw_i - rx_i || cy < ry_i || cy >= rh_i - ry_i { continue }
+            let rxr = px * cos_r - py * sin_r
+            let ryr = px * sin_r + py * cos_r
+            let ex = rxr - cam_x
+            let ey = ryr - cam_y
+            let dist = std.f32.sqrt(ex * ex + ey * ey + dz * dz)
+            let fi = std.num.min<u64>((dist * 0.5).to_u64(), 2047)
+            let fog = fog_lut[fi] * fade
+            if fog * EXPOSURE < MIN_VISIBLE { continue }
+            let sr = std.f32.round(lin_r * fog).to_u32()
+            let sg = std.f32.round(lin_g * fog).to_u32()
+            let sb = std.f32.round(lin_b * fog).to_u32()
+            let x_left = (cx - rx_i).to_u64() * 3
+            let yl = cy - ry_i
+            let yh = cy + ry_i
+            for yy in yl..=yh {
+                let row_off = yy.to_u64() * row_stride + x_left
+                let dy = yy - cy
+                let wrow = ((dy + ry_i) * cols).to_u64()
+                let mut_off = row_off
+                let k: u64 = 0
+                while k < tap_cols {
+                    let wq = kw_r[wrow + k]
+                    if wq != 0u32 {
+                        acc_add(mut acc, mut_off, (sr * wq) >> 8, (sg * wq) >> 8, (sb * wq) >> 8)
+                    }
+                    mut_off += 3
+                    k += 1
+                }
+            }
+        }
+    }
+    let acc_r: [u16] = r.accum.view_of()
+    let lut_r: [u8] = r.tone_lut.view_of()
+    let pix: [u8] = r.pixels.slice_mut(0, total * 4)
+    for y in 0..rh {
+        let arow = y * row_stride
+        let prow = y * rw * 4
+        for x in 0..rw {
+            let ai = arow + x * 3
+            let rv = lut_r[acc_r[ai].to_u64()].to_u32()
+            let gv = lut_r[acc_r[ai + 1].to_u64()].to_u32()
+            let bv = lut_r[acc_r[ai + 2].to_u64()].to_u32()
+            std.bytes.store_u32_le_slice(mut pix, prow + x * 4, rv | (gv << 8) | (bv << 16) | 0xFF00_0000u32)
+        }
+    }
+}
+
+
 /// Adds one 3-tap row (3 pixels x 3 channels = 9 lanes; remaining lanes add zero).
 @overflow(wrap)
 @inline(always)

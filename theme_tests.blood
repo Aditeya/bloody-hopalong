@@ -91,3 +91,11 @@ test "embedded icon_data matches assets/icon.png and the icon files are present"
         assert icns.len() > 1000 && icns[0] == 105u8 && icns[1] == 99u8 && icns[2] == 110u8 && icns[3] == 115u8
     }
 }
+
+test "application name is Bloody Hopalong and the app menu renamer rejects empty input" {
+    assert APP_NAME == "Bloody Hopalong"
+    provide { ThemeProbe } {
+        let empty: [u8] = []
+        assert ThemeProbe.set_app_name(empty) == 0
+    }
+}

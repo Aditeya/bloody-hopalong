@@ -419,8 +419,9 @@ pub fn AppState.new() -> AppState needs { std.sys.Clock } {
     s
 }
 
-/// Advances the simulation, rasterizes the particle field, and uploads it as the frame image.
-pub fn step_frame(mut s: AppState, dt: f32, vp_w: f32, vp_h: f32, mut sh: ui.Window) needs { ui.WindowHost, std.tasks.Tasks, GpuParticles } {
+/// Advances the simulation and, on the GPU path, submits the particle frame. Returns true when
+/// the GPU drew this frame; false means the caller must render and upload the CPU frame.
+fn step_sim(mut s: AppState, dt: f32, vp_w: f32, vp_h: f32) -> bool needs { GpuParticles } {
     if vp_w > 0.0 && vp_h > 0.0 {
         s.vp_w = vp_w
         s.vp_h = vp_h
@@ -431,12 +432,18 @@ pub fn step_frame(mut s: AppState, dt: f32, vp_w: f32, vp_h: f32, mut sh: ui.Win
     if s.gpu {
         // GPU particles: the Metal post pass draws them; the CPU rasterizer stays idle.
         let rc = gpu_send_frame(mut s)
-        if apply_gpu_status(mut s, rc) { return }
+        if apply_gpu_status(mut s, rc) { return true }
         // GPU is waiting for its device or failed: render the CPU frame instead.
     } else if s.gpu_ready {
         s.gpu_ready = false
         s.gpu_dirty = true
     }
+    false
+}
+
+/// Advances the simulation, rasterizes the particle field, and uploads it as the frame image.
+pub fn step_frame(mut s: AppState, dt: f32, vp_w: f32, vp_h: f32, mut sh: ui.Window) needs { ui.WindowHost, std.tasks.Tasks, GpuParticles } {
+    if step_sim(mut s, dt, vp_w, vp_h) { return }
     let uniforms = build_uniforms(s.sim, s.vp_w / s.vp_h)
     // Render at the device pixel size so the 1:1 image stays sharp on Retina displays.
     let px = sh.pixel_size()
@@ -447,6 +454,22 @@ pub fn step_frame(mut s: AppState, dt: f32, vp_w: f32, vp_h: f32, mut sh: ui.Win
         bh = s.vp_h.to_u64()
     }
     s.raster.render(s.sim, uniforms, bw, bh)
+    s.image = sh.replace_image(s.image, s.raster.pixels.view_of(), s.raster.w, s.raster.h)
+}
+
+/// `step_frame` for the modal live callback: no `std.tasks.Tasks` service, so CPU frames use
+/// the single-threaded rasterizer while the menu is open.
+fn step_frame_live(mut s: AppState, dt: f32, vp_w: f32, vp_h: f32, mut sh: ui.Window) needs { ui.WindowHost, GpuParticles } {
+    if step_sim(mut s, dt, vp_w, vp_h) { return }
+    let uniforms = build_uniforms(s.sim, s.vp_w / s.vp_h)
+    let px = sh.pixel_size()
+    let bw = px.w.to_u64()
+    let bh = px.h.to_u64()
+    if bw == 0 || bh == 0 {
+        bw = s.vp_w.to_u64()
+        bh = s.vp_h.to_u64()
+    }
+    s.raster.render_serial(s.sim, uniforms, bw, bh)
     s.image = sh.replace_image(s.image, s.raster.pixels.view_of(), s.raster.w, s.raster.h)
 }
 
@@ -1147,23 +1170,144 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
 
 // ── Event loop ─────────────────────────────────────────────────────────────────
 
-pub fn run(opts: CliOptions) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemeProbe, std.tasks.Tasks, GpuParticles, std.sys.Stdio, std.sys.Fs } {
+/// Address marker for the FFI timer callback `hopalong_live_frame`; reading it makes the
+/// compiler emit the C callback symbol.
+extern service LiveFrameSym {
+    @c_symbol("hopalong_live_frame")
+    fn cb() -> std.ffi.CFn<ui.LiveEventCAbi>
+}
+
+struct RunState {
+    sh: ui.Window
+    scene: ui.Scene<Msg>
+    state: AppState
+    text: ui.OutlineText
+    fixed_dt: f32
+    max_steps: Option<u64>
+    gpu_attached: bool
+    gpu_sprite_sent: bool
+    frames: u64
+    last_ns: u64
+    next_deadline_ns: u64
+    open: bool
+}
+
+/// One simulation and UI frame. The modal live callback calls this while the menu is open.
+fn RunState.advance(mut live: RunState) needs { ui.WindowHost, ThemeProbe, GpuParticles } {
+    // Follow the desktop appearance in System mode; fixed modes apply immediately.
+    live.frames += 1
+    if live.state.theme_mode is .System {
+        if live.frames % 30 == 0 {
+            let sys = system_theme()
+            if (sys is ui.tokens.Theme.Dark) != (live.state.theme is ui.tokens.Theme.Dark) {
+                live.state.theme = sys
+                let _ = live.sh.set_theme(live.state.theme)
+                live.scene.invalidate()
+            }
+        }
+    } else {
+        let want_dark = live.state.theme_mode is .Dark
+        if want_dark != (live.state.theme is ui.tokens.Theme.Dark) {
+            live.state.theme = if want_dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+            let _ = live.sh.set_theme(live.state.theme)
+            live.scene.invalidate()
+        }
+    }
+    let now = std.perf.now_ns()
+    let wall_dt = if now > live.last_ns { (now - live.last_ns).to_f32() / 1_000_000_000.0 } else { 0.0 }
+    live.last_ns = now
+    let dt = if live.fixed_dt > 0.0 { live.fixed_dt } else { wall_dt }
+    let vp = live.scene.vp()
+    if live.state.gpu != live.gpu_attached {
+        if live.state.gpu {
+            // Compile pipelines before the first GPU frame even when GPU mode is toggled later.
+            let _ = GpuParticles.prewarm()
+            if !live.gpu_sprite_sent {
+                if gpu_upload_sprite(live.state.raster.sprite) != 0 {
+                    live.gpu_sprite_sent = true
+                }
+            }
+            if GpuParticles.attach(live.sh.host_handle(), 1i32) != 0 {
+                live.gpu_attached = true
+            } else {
+                live.state.gpu = false
+                live.state.gpu_ready = false
+            }
+        } else {
+            let _ = GpuParticles.attach(live.sh.host_handle(), 0i32)
+            live.gpu_attached = false
+            live.state.gpu_ready = false
+        }
+        live.state.gpu_dirty = true
+    }
+    step_frame_live(mut live.state, dt, vp.w, vp.h, mut live.sh)
+    if live.state.gpu_dirty {
+        live.state.gpu_dirty = false
+        live.scene.invalidate()
+    }
+    if refresh_fps(mut live.state, live.frames) {
+        live.scene.invalidate()
+    }
+    if refresh_orbit_status(mut live.state, live.frames) {
+        live.scene.invalidate()
+    }
+    let kind = live.scene.step_host(live.state, mut live.sh)
+    let present_kind = if kind is ui.engine.FrameKind.Idle { ui.engine.FrameKind.Paint } else { kind }
+    let _ = live.sh.present(mut live.scene, present_kind, true)
+    // Deterministic runs (`--steps N`) finish after N frames.
+    if live.max_steps is .Some(n) {
+        if live.frames >= n { live.open = false }
+    }
+    // Pace against an absolute 60 Hz deadline; a late frame does not sleep.
+    live.next_deadline_ns += FRAME_NS
+    let now_end = std.perf.now_ns()
+    if live.next_deadline_ns < now_end { live.next_deadline_ns = now_end }
+}
+
+/// C event-tracking timer callback: advances the parked frame state while AppKit tracks a menu
+/// or resize in its nested run loop and the main Blood loop is blocked inside poll. Resizes route
+/// the current content size first so the viewport stays current during a live resize drag.
+@c_fn("hopalong_live_frame")
+pub fn hopalong_live_frame(box_id: u64) -> u64 needs { ui.WindowHost, ThemeProbe, GpuParticles } {
+    if box_id == 0u64 { return 0u64 }
+    let live = std.hot.box_take<RunState>(box_id)
+    defer std.hot.box_put<RunState>(box_id, move live)
+    if !live.open { return 0u64 }
+    let packed = ThemeProbe.content_size()
+    if packed != 0i64 {
+        let w16 = ((packed >> 32) & 0xFFFF_FFFFi64).to_i32()
+        let h16 = (packed & 0xFFFF_FFFFi64).to_i32()
+        let vp = live.scene.vp()
+        let w = w16.to_f32() / 16.0
+        let h = h16.to_f32() / 16.0
+        if w > 0.0 && h > 0.0 && (std.f32.abs(w - vp.w) > 0.01 || std.f32.abs(h - vp.h) > 0.01) {
+            let ev = ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0u32, a: w16, b: h16, t_ns: std.perf.now_ns() }
+            if !ui.Window.route_event(live.sh, ev, mut live.scene, mut live.state) {
+                live.open = false
+            }
+        }
+    }
+    if live.open { live.advance() }
+    1u64
+}
+
+pub fn run(opts: CliOptions) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemeProbe, std.tasks.Tasks, GpuParticles, std.sys.Stdio, std.sys.Fs, LiveFrameSym } {
     let initial_mode: ThemeMode = if opts.theme_mode is .Some(m) { m } else { ThemeMode.System }
     let first_theme = match initial_mode {
         .Dark => ui.tokens.Theme.Dark
         .Light => ui.tokens.Theme.Light
         .System => system_theme()
     }
-    let sh = ui.Window.open(1280.0, 720.0, "Hopalong Orbits Visualizer", first_theme, ui.SurfaceMode.Standard {})
+    let sh = ui.Window.open(1280.0, 720.0, APP_NAME, first_theme, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2u8 }
-    defer sh.close()
     let _ = apply_app_icon()
+    let _ = apply_app_name()
+    let _ = LiveFrameSym.cb()
     let scene = ui.Scene.open<Msg>(128, 1280.0, 720.0)
     let seed = if opts.seed is .Some(s) {
         s
     } else {
-        let timer = std.time.Timer.start()
-        timer.elapsed_ns() ^ 0x9E37_79B9_7F4A_7C15u64
+        std.perf.now_ns() ^ 0x9E37_79B9_7F4A_7C15u64
     }
     let state = AppState.with_seed(seed)
     state.theme = first_theme
@@ -1198,160 +1342,124 @@ pub fn run(opts: CliOptions) -> u8 needs { ui.WindowHost, std.sys.Clock, ThemePr
     std.sys.Stdio.eprintln("hopalong seed=${seed} orbit=${state.sim.formula.label()} a=${state.sim.orbit_params.a} b=${state.sim.orbit_params.b} c=${state.sim.orbit_params.c} d=${state.sim.orbit_params.d} e=${state.sim.orbit_params.e} gpu=${state.gpu}")
     let fixed_dt: f32 = if opts.dt is .Some(d) { d } else { 0.0 }
     let max_steps: Option<u64> = opts.steps
-    let gpu_attached = false
-    let gpu_sprite_sent = false
     let text = ui.OutlineText { advance: 8.0 }
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
-    let timer = std.time.Timer.start()
-    let last_ns = timer.elapsed_ns()
-    let frames: u64 = 0
-    let open = true
-    let next_deadline_ns = timer.elapsed_ns() + FRAME_NS
-    let wait_ms = frame_wait_ms(next_deadline_ns, timer.elapsed_ns())
-    while open {
-        open = {
+    let last_ns = std.perf.now_ns()
+    let next_deadline_ns = last_ns + FRAME_NS
+    let live = RunState {
+        sh: move sh
+        scene: move scene
+        state: move state
+        text: text
+        fixed_dt: fixed_dt
+        max_steps: max_steps
+        gpu_attached: false
+        gpu_sprite_sent: false
+        frames: 0u64
+        last_ns: last_ns
+        next_deadline_ns: next_deadline_ns
+        open: true
+    }
+    let box_id = std.hot.box_new<RunState>(move live)
+    loop {
+        let live = std.hot.box_take<RunState>(box_id)
+        let done = !live.open
+        let host = live.sh.host_handle()
+        let wait_ms = if live.max_steps is .Some(_) { 0u64 } else { frame_wait_ms(live.next_deadline_ns, std.perf.now_ns()) }
+        std.hot.box_put<RunState>(box_id, move live)
+        if done { break }
+        let _ = ThemeProbe.live_watch(box_id, 1i32)
+        let n = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
-            sh.poll_inputs(wait_ms, mut into, mut scene, mut state, text)
+            ui.WindowHost.poll(host, wait_ms, mut into)
         }
-        if open {
-            // Follow the desktop appearance in System mode; fixed modes apply immediately.
-            frames += 1
-            if state.theme_mode is .System {
-                if frames % 30 == 0 {
-                    let sys = system_theme()
-                    if (sys is ui.tokens.Theme.Dark) != (state.theme is ui.tokens.Theme.Dark) {
-                        state.theme = sys
-                        let _ = sh.set_theme(state.theme)
-                        scene.invalidate()
-                    }
-                }
-            } else {
-                let want_dark = state.theme_mode is .Dark
-                if want_dark != (state.theme is ui.tokens.Theme.Dark) {
-                    state.theme = if want_dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
-                    let _ = sh.set_theme(state.theme)
-                    scene.invalidate()
+        let _ = ThemeProbe.live_watch(box_id, 0i32)
+        let live = std.hot.box_take<RunState>(box_id)
+        for i in 0..n {
+            if live.open {
+                if !ui.Window.route_event(live.sh, ev[i], mut live.scene, mut live.state) {
+                    live.open = false
                 }
             }
-            let now = timer.elapsed_ns()
-            let wall_dt = if now > last_ns { (now - last_ns).to_f32() / 1_000_000_000.0 } else { 0.0 }
-            last_ns = now
-            let dt = if fixed_dt > 0.0 { fixed_dt } else { wall_dt }
-            let vp = scene.vp()
-            if state.gpu != gpu_attached {
-                if state.gpu {
-                    // Compile pipelines before the first GPU frame even when GPU mode is toggled later.
-                    let _ = GpuParticles.prewarm()
-                    if !gpu_sprite_sent {
-                        if gpu_upload_sprite(state.raster.sprite) != 0 {
-                            gpu_sprite_sent = true
-                        }
-                    }
-                    if GpuParticles.attach(sh.host_handle(), 1i32) != 0 {
-                        gpu_attached = true
-                    } else {
-                        state.gpu = false
-                        state.gpu_ready = false
-                    }
-                } else {
-                    let _ = GpuParticles.attach(sh.host_handle(), 0i32)
-                    gpu_attached = false
-                    state.gpu_ready = false
-                }
-                state.gpu_dirty = true
-            }
-            step_frame(mut state, dt, vp.w, vp.h, mut sh)
-            if state.gpu_dirty {
-                state.gpu_dirty = false
-                scene.invalidate()
-            }
-            if refresh_fps(mut state, frames) {
-                scene.invalidate()
-            }
-            if refresh_orbit_status(mut state, frames) {
-                scene.invalidate()
-            }
-            let kind = scene.step_host(state, mut sh)
-            let present_kind = if kind is ui.engine.FrameKind.Idle { ui.engine.FrameKind.Paint } else { kind }
-            let _ = sh.present(mut scene, present_kind, true)
+        }
+        if live.open {
+            live.advance()
             // Preset clipboard actions.
-            if state.preset_copy_requested {
-                state.preset_copy_requested = false
-                let p = Preset.from_app(state)
-                let ok = ui.engine.host_clipboard_write(sh.host_handle(), p.to_text())
-                state.status = if ok { "Preset copied" } else { "Copy failed" }
-                scene.invalidate()
+            if live.state.preset_copy_requested {
+                live.state.preset_copy_requested = false
+                let p = Preset.from_app(live.state)
+                let ok = ui.engine.host_clipboard_write(live.sh.host_handle(), p.to_text())
+                live.state.status = if ok { "Preset copied" } else { "Copy failed" }
+                live.scene.invalidate()
             }
-            if state.preset_paste_requested {
-                state.preset_paste_requested = false
-                match ui.engine.host_clipboard_read(sh.host_handle()) {
+            if live.state.preset_paste_requested {
+                live.state.preset_paste_requested = false
+                match ui.engine.host_clipboard_read(live.sh.host_handle()) {
                     .Some(clip) => match Preset.from_text(clip) {
                         .Some(p) => {
-                            apply_preset(mut state, p)
-                            if state.theme_mode is .System {
-                                state.theme = system_theme()
+                            apply_preset(mut live.state, p)
+                            if live.state.theme_mode is .System {
+                                live.state.theme = system_theme()
                             }
-                            let _ = sh.set_theme(state.theme)
+                            let _ = live.sh.set_theme(live.state.theme)
                         }
-                        .None => state.status = "Invalid preset"
+                        .None => live.state.status = "Invalid preset"
                     }
-                    .None => state.status = "Clipboard empty"
+                    .None => live.state.status = "Clipboard empty"
                 }
-                scene.invalidate()
+                live.scene.invalidate()
             }
-            if state.preset_save_requested {
-                state.preset_save_requested = false
-                let _ = save_preset_file(mut state)
-                scene.invalidate()
+            if live.state.preset_save_requested {
+                live.state.preset_save_requested = false
+                let _ = save_preset_file(mut live.state)
+                live.scene.invalidate()
             }
-            if state.preset_load_requested {
-                state.preset_load_requested = false
+            if live.state.preset_load_requested {
+                live.state.preset_load_requested = false
                 match load_preset_file() {
                     .Some(p) => {
-                        apply_preset(mut state, p)
-                        if state.theme_mode is .System {
-                            state.theme = system_theme()
+                        apply_preset(mut live.state, p)
+                        if live.state.theme_mode is .System {
+                            live.state.theme = system_theme()
                         }
-                        let _ = sh.set_theme(state.theme)
+                        let _ = live.sh.set_theme(live.state.theme)
                     }
-                    .None => state.status = "Preset load failed"
+                    .None => live.state.status = "Preset load failed"
                 }
-                scene.invalidate()
+                live.scene.invalidate()
             }
             // One clean screenshot: CPU encodes the raster directly; GPU hides overlays for one frame.
-            if state.capture_requested {
-                state.capture_requested = false
-                if state.gpu && state.gpu_ready {
-                    let saved_settings = state.show_settings
-                    let saved_fps = state.show_fps
-                    state.show_settings = false
-                    state.show_fps = false
-                    step_frame(mut state, 0.0, vp.w, vp.h, mut sh)
-                    scene.invalidate()
-                    let clean_kind = scene.step_host(state, mut sh)
-                    let _ = sh.present(mut scene, clean_kind, true)
-                    let ok = sh.screenshot(SCREENSHOT_PATH)
-                    state.status = if ok { "Saved hopalong.png" } else { "Screenshot failed" }
-                    state.show_settings = saved_settings
-                    state.show_fps = saved_fps
+            if live.state.capture_requested {
+                live.state.capture_requested = false
+                let vp = live.scene.vp()
+                if live.state.gpu && live.state.gpu_ready {
+                    let saved_settings = live.state.show_settings
+                    let saved_fps = live.state.show_fps
+                    live.state.show_settings = false
+                    live.state.show_fps = false
+                    step_frame(mut live.state, 0.0, vp.w, vp.h, mut live.sh)
+                    live.scene.invalidate()
+                    let clean_kind = live.scene.step_host(live.state, mut live.sh)
+                    let _ = live.sh.present(mut live.scene, clean_kind, true)
+                    let ok = live.sh.screenshot(SCREENSHOT_PATH)
+                    live.state.status = if ok { "Saved hopalong.png" } else { "Screenshot failed" }
+                    live.state.show_settings = saved_settings
+                    live.state.show_fps = saved_fps
                 } else {
-                    let _ = capture_cpu(mut state)
+                    let _ = capture_cpu(mut live.state)
                 }
-                scene.invalidate()
+                live.scene.invalidate()
             }
-            // Deterministic runs (`--steps N`) finish after N frames.
-            if max_steps is .Some(n) {
-                if frames >= n { open = false }
-            }
-            // Pace against an absolute 60 Hz deadline; a late frame does not sleep.
-            next_deadline_ns += FRAME_NS
-            let now_end = timer.elapsed_ns()
-            if next_deadline_ns < now_end { next_deadline_ns = now_end }
-            wait_ms = if max_steps is .Some(_) { 0 } else { frame_wait_ms(next_deadline_ns, now_end) }
         }
+        let done = !live.open
+        std.hot.box_put<RunState>(box_id, move live)
+        if done { break }
     }
-    if gpu_attached {
-        let _ = GpuParticles.attach(sh.host_handle(), 0i32)
+    let live = std.hot.box_take<RunState>(box_id)
+    if live.gpu_attached {
+        let _ = GpuParticles.attach(live.sh.host_handle(), 0i32)
     }
+    live.sh.close()
+    std.hot.box_put<RunState>(box_id, move live)
     0u8
 }

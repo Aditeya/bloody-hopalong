@@ -7,7 +7,16 @@ pub extern service ThemeProbe {
     fn system_is_dark() -> i32 = "hopalong_system_is_dark";
     /// Sets the macOS Dock icon from PNG bytes. Returns 1 on success, 0 on other targets or bad data.
     fn set_app_icon(data: [u8]) -> i32 = "hopalong_set_app_icon";
+    /// Sets the macOS application menu title and Hide/Quit labels from UTF-8 bytes. Returns 1 on success.
+    fn set_app_name(data: [u8]) -> i32 = "hopalong_set_app_name";
+    /// Enables the macOS event-tracking frame timer for `box_id` while the main loop waits in poll.
+    fn live_watch(box_id: u64, active: i32) -> i32 = "hopalong_live_watch";
+    /// Current standard-window content size as packed `(w_16 << 32) | h_16`, or 0 when unavailable.
+    fn content_size() -> i64 = "hopalong_content_size";
 }
+
+/// Application display name used by the window title and the macOS menu bar.
+pub const APP_NAME: str = "Bloody Hopalong"
 
 pub fn system_is_dark() -> bool needs { ThemeProbe } {
     ThemeProbe.system_is_dark() != 0
@@ -16,6 +25,12 @@ pub fn system_is_dark() -> bool needs { ThemeProbe } {
 /// Sets the running window's Dock icon from the embedded app icon PNG. Returns false when unsupported.
 pub fn apply_app_icon() -> bool needs { ThemeProbe } {
     ThemeProbe.set_app_icon(ICON_PNG) != 0
+}
+
+/// Sets the macOS application menu title and Hide/Quit labels to `APP_NAME`. Returns false when unsupported.
+pub fn apply_app_name() -> bool needs { ThemeProbe } {
+    let bytes = std.bytes.of_str(APP_NAME)
+    ThemeProbe.set_app_name(bytes.view_of()) != 0
 }
 
 pub fn system_theme() -> ui.tokens.Theme needs { ThemeProbe } {
