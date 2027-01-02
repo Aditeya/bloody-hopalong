@@ -11,7 +11,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-171717?style=flat-square)](LICENSE)
 ![Blood 0.0.19](https://img.shields.io/badge/Blood-0.0.19-cf2f2f?style=flat-square)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-171717?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-116%20passing-1f883d?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-119%20passing-1f883d?style=flat-square)
 [![Remake of Hopalong Visoxide](https://img.shields.io/badge/remake%20of-Hopalong%20Visoxide-171717?style=flat-square)](https://github.com/Aditeya/hopalong-visoxide)
 <!-- readme-gen:end:badges -->
 
@@ -40,7 +40,7 @@ Bloody Hopalong draws a tunnel of Hopalong orbits in real time: 196,000 glowing 
 <td width="50%" valign="top">
 
 ### Portable CPU rasterizer
-`raster.blood` and `sprite.blood` use `std.tasks` worker chunks and `std.simd` only. Projection workers group each chunk's splats by horizontal band, band workers add 5×5 splat rows with 16-lane saturating SIMD into a u16 linear buffer, and a 64K tone-map lookup table writes RGBA8 pixels with one 32-bit store. The 196k CPU render takes p50 2,097 µs and the full CPU frame p50 5,236 µs at 2560×1440.
+`raster.blood` and `sprite.blood` use `std.tasks` worker chunks and `std.simd` only. Projection workers group each chunk's splats by horizontal band, band workers add 3×3, 5×5, or 7×7 splat rows with 16-lane saturating SIMD into a u16 linear buffer, and a 64K tone-map lookup table writes RGBA8 pixels with one 32-bit store. The 196k CPU render takes p50 about 2.2 ms and the full CPU frame p50 about 5.4 ms at 2560×1440; at 4K the SIMD path cuts the render from 5.2 to 3.6 ms.
 
 </td>
 </tr>
@@ -108,7 +108,7 @@ Copy a versioned `hopalong-preset v1` text to the clipboard, save it to a file, 
 **Build and run**
 
 ```sh
-blood test      # run the 116-test suite
+blood test      # run the 119-test suite
 blood build     # release build: ./bloody_hopalong
 ./bloody_hopalong
 ```
@@ -273,7 +273,7 @@ flowchart LR
 
 1. `sim.blood` computes 2D points with the Hopalong equations, then normalizes all points to `[-1500, 1500]`.
 2. `HopalongSim` keeps one shared snapshot for each orbit epoch. A particle set holds a snapshot slot and subset index, and switches to the latest snapshot when it goes past the camera. A wrap copies no point storage.
-3. `raster.blood` renders in three parallel phases with `std.tasks.par_for_chunks_mut`. Phase 1 projects fixed 512-particle chunks and groups each chunk's visible splats into per-band slices in its slot header. Phase 2 lets each band worker clear its band of the u16 fixed-point linear buffer and add splats from every chunk's band slice; the 5×5 kernel uses one 16-lane saturating SIMD row add for five pixels (three channels each) with 16 u16 of row padding, while other radii use the scalar loop. Phase 3 maps each accumulated value through a 64K tone-map lookup table to sRGB RGBA8 with one 32-bit store per pixel. `@overflow(wrap)` keeps checked-arithmetic branches off the three hot loops; a test checks the SIMD and scalar splat paths are bit-exact.
+3. `raster.blood` renders in three parallel phases with `std.tasks.par_for_chunks_mut`. Phase 1 projects fixed 512-particle chunks and groups each chunk's visible splats into per-band slices in its slot header. Phase 2 lets each band worker clear its band of the u16 fixed-point linear buffer and add splats from every chunk's band slice. Square 3×3, 5×5, and 7×7 kernels (720p, 1440p, and 4K buffers) use 16-lane saturating SIMD row adds over rows padded by 32 u16 lanes: one add for five pixels × three channels, and a second add for the remaining two pixels of a 7-tap row. Other radii and ultrawide shapes use the scalar loop. Phase 3 maps each accumulated value through a 64K tone-map lookup table to sRGB RGBA8 with one 32-bit store per pixel. `@overflow(wrap)` keeps checked-arithmetic branches off the three hot loops; tests check the SIMD and scalar splat paths are bit-exact at all three heights.
 4. The splat radius comes from the frame height: 3×3 at 720p and 5×5 (25 taps) at 1440p. Ultrawide frames widen the horizontal radius from the frame width. `sprite.blood` integrates `lum * lum` over the sprite area that each buffer pixel cell covers, for the billboard footprint of 1% of the frame in each axis.
 5. `app.blood` reads the window physical pixel size and renders the frame at that size. It uploads the frame as one UI image. The UI draws the image at the logical viewport size, so the output is 1:1 on Retina displays.
 6. The loop presents the same UI scene again while only the image texture changes. It rebuilds the scene only for input, theme, or overlay changes. The FPS text refreshes at 2 Hz (each 30 frames), not on each frame.
@@ -283,49 +283,62 @@ flowchart LR
 
 ## Performance
 
-The benchmark measures 2560×1440 frames on an Apple M1 Pro with 10 workers on macOS 27.2.1, Blood 0.0.19, commit `51f2a2a`:
+The benchmark measures 2560×1440 frames on an Apple M1 Pro with 10 workers on macOS 27.2.1, Blood 0.0.19, commit `0f0c968`:
 
 ```sh
 blood build && ./bloody_hopalong --bench
 ```
 
-The main sections use 101 warmed frames. The GPU and CPU band sweeps use 31 samples for each point. Times are in microseconds.
+The main sections use 101 warmed frames. The GPU and CPU band sweeps use 31 samples for each point; the GPU stage profile uses 15 samples with Metal timestamp counters enabled. Times are in microseconds.
 
 | Stage | p50 | p95 | p99 | Minimum |
 |-------|-----|-----|-----|---------|
-| CPU render (project + band sort + splat + tone, 196k) | 2097 | 2707 | 3039 | 1823 |
-| CPU clear + tone map (0 particles) | 839 | 1023 | 1200 | 753 |
-| CPU upload (`replace_image`) | 876 | 922 | 1161 | 860 |
-| CPU present (UI frame) | 1225 | 1560 | 1873 | 1175 |
-| CPU full frame (196k) | 5236 | 7279 | 7464 | 4776 |
-| CPU floor frame (0 particles) | 3735 | 3841 | 3855 | 3282 |
+| CPU render (project + band sort + splat + tone, 196k) | 2235 | 2775 | 2975 | 1922 |
+| CPU clear + tone map (0 particles) | 885 | 1116 | 1403 | 777 |
+| CPU upload (`replace_image`) | 963 | 1377 | 1748 | 901 |
+| CPU present (UI frame) | 1216 | 1983 | 2839 | 1157 |
+| CPU full frame (196k) | 5412 | 7652 | 8804 | 4810 |
+| CPU floor frame (0 particles) | 3795 | 4625 | 5030 | 3489 |
 | GPU send (pack + upload) | 0 | 0 | 1 | 0 |
-| GPU full frame (196k) | 1309 | 1369 | 1388 | 1250 |
+| GPU full frame (196k) | 1331 | 1679 | 1891 | 1284 |
 
-CPU render stages (average / minimum over the warmed renders): project + band sort 393 / 362 µs, clear + splat 1020 / 837 µs, tone map 674 / 636 µs.
+CPU render stages (average / minimum over the warmed renders): project + band sort 457 / 367 µs, clear + splat 1099 / 799 µs, tone map 837 / 656 µs.
+
+4K CPU render (3840×2160 buffer, 196k, render only): SIMD 7×7 rows p50 3623 µs / min 3138 µs; scalar fallback p50 5213 µs / min 4552 µs.
 
 GPU particle sweep (frame time and command-buffer GPU pass, p50 / p95 over 31 samples):
 
 | Particles | Sets × points | Frame p50 (µs) | Frame p95 (µs) | GPU pass p50 (µs) | GPU pass p95 (µs) |
 |-----------|---------------|----------------|----------------|-------------------|-------------------|
-| 196,000 | 7 × 7 × 4,000 | 1389 | 1469 | 1055 | 1106 |
-| 490,000 | 7 × 7 × 10,000 | 2286 | 2359 | 1967 | 2020 |
-| 980,000 | 7 × 7 × 20,000 | 4146 | 4315 | 3818 | 3970 |
-| 2,450,000 | 7 × 7 × 50,000 | 5574 | 5765 | 5208 | 5448 |
-| 5,000,000 (UI maximum) | 10 × 10 × 50,000 | 7029 | 7387 | 6665 | 6962 |
+| 196,000 | 7 × 7 × 4,000 | 1407 | 1618 | 1062 | 1347 |
+| 490,000 | 7 × 7 × 10,000 | 2297 | 2734 | 1988 | 2316 |
+| 980,000 | 7 × 7 × 20,000 | 4162 | 4624 | 3818 | 4286 |
+| 2,450,000 | 7 × 7 × 50,000 | 5865 | 6714 | 5512 | 6203 |
+| 5,000,000 (UI maximum) | 10 × 10 × 50,000 | 6607 | 6929 | 6197 | 6548 |
 
-- The same-run CPU baseline is 5236 µs. The 196k GPU frame is 4.00× faster than that baseline.
-- Both the 2,450,000-particle and 5,000,000-particle GPU frames have p95 below the 16.7 ms period of a 60 Hz display (5.8 ms and 7.4 ms).
-- CPU band sweep at 196k (render only): 10 bands = 2457 µs, 20 = 2207 µs, 35 = 2067 µs, 50 = 2041 µs, 70 = 2092 µs. The default is five bands for each worker (50 bands on 10 workers).
-- A four-pair interleaved A/B against the previous commit cut render p50 from 4180 to 2334 µs, clear + tone map from 1276 to 862 µs, and the CPU full frame from 7529 to 5178 µs; upload and present stayed flat (host-bound).
-- Write bandwidth for a 64 MiB fill was 25.6 GB/s in this recorded run (26–34 GB/s across shared-host runs).
+GPU stage profile (Metal stage-boundary timestamps, p50 over 15 samples): vertex / fragment / composite pass / GPU pass in µs.
+
+| Particles | Vertex stage | Fragment stage | Composite pass | GPU pass |
+|-----------|--------------|----------------|----------------|----------|
+| 196,000 | 384 | 310 | 124 | 1055 |
+| 490,000 | 1013 | 780 | 174 | 2009 |
+| 980,000 | 1909 | 1722 | 212 | 3925 |
+| 2,450,000 | 1442 | 3558 | 132 | 5214 |
+| 5,000,000 | 1634 | 4429 | 118 | 6275 |
+
+- The same-run CPU baseline is 5412 µs. The 196k GPU frame is 4.07× faster than that baseline.
+- Both the 2,450,000-particle and 5,000,000-particle GPU frames have p95 below the 16.7 ms period of a 60 Hz display (6.7 ms and 6.9 ms).
+- The fragment stage dominates at 2.45M and 5M particles; vertex and fragment are about equal from 196k to 980k. Hoisting uniform math out of the fragment shader cut the 5M GPU pass by 10% and its fragment stage by 13% in a four-pair A/B. Per-fragment texture sampling and the alpha test were not bottlenecks; an RGB-only accumulation write mask was slower and reverted.
+- CPU band sweep at 196k (render only): 10 bands = 2795 µs, 20 = 2252 µs, 35 = 2336 µs, 50 = 2194 µs, 70 = 2363 µs. The default is five bands for each worker (50 bands on 10 workers).
+- A four-pair interleaved A/B of the band-sorted SIMD pipeline against the earlier bucket renderer cut render p50 from 4180 to 2334 µs, clear + tone map from 1276 to 862 µs, and the CPU full frame from 7529 to 5178 µs; upload and present stayed flat (host-bound).
+- Write bandwidth for a 64 MiB fill was 31.4 GB/s in this recorded run (26–34 GB/s across shared-host runs).
 - The benchmark prints a warning when `present` p50 is more than 3× its minimum or more than 3 ms above it, which marks host stalls that make frame times unreliable.
 - A 1000× gain needs 13.4 µs per frame. That frame write alone needs 1100 GB/s of memory bandwidth. [docs/performance.md](docs/performance.md) has the stage measurements, the lower bounds, and the reproducibility steps.
 - A headless 2560×1440 CPU/GPU comparison on the same code with `--seed 42 --steps 3 --dt 0.016` measured a mean absolute channel difference of 4.87 levels, lit-pixel ratios of 28.91% (CPU) and 28.75% (GPU), 90.1% overlap, and a brightness ratio of 0.971.
 - The Rust Hopalong Visoxide Criterion benchmark (`sim_perf` at commit `3395d72`) on the same machine measured `generate_orbit` 5×4000 at 256.9 µs, 10×10000 at 1.311 ms, default 196k full rebuild at 375.6 µs, and 60 update frames at 5.88 µs. It measures simulation and orbit work, not frame rendering. See [docs/performance.md](docs/performance.md).
 - A 30-minute wall-clock soak of the windowed app kept RSS flat around 74–76 MB (fitted slope −0.09 MB/min after startup); see [docs/performance.md](docs/performance.md#long-run-memory-stability).
 
-The GPU path sends a frame in 0–1 µs when no set wraps. Orbit points live in shared Metal buffer slots, and each unique snapshot subset uploads one time. The GPU draws one point primitive for each particle and uses an RGBA16F accumulation texture at full resolution up to 2M particles, half resolution above 2M, and quarter resolution above 4M; the composite pass upsamples it with the linear sampler. Per-set color is stored as linear light times exposure, and the vertex shader computes fog with a fast inverse-square-root distance (two Newton steps, about 1e-5 relative error) instead of `length()`. The whole 128 px galaxy sprite is filtered 4× to 32×32, and the shader maps the same central sprite region as the CPU kernel, so the soft halo and crisp core stay consistent between the two paths.
+The GPU path sends a frame in 0–1 µs when no set wraps. Orbit points live in shared Metal buffer slots, and each unique snapshot subset uploads one time. The GPU draws one point primitive for each particle and uses an RGBA16F accumulation texture at full resolution up to 2M particles, half resolution above 2M, and quarter resolution above 4M; the composite pass upsamples it with the linear sampler. Per-set color is stored as linear light times exposure, the vertex shader computes fog with a fast inverse-square-root distance (two Newton steps, about 1e-5 relative error) instead of `length()`, and UV/mask constants are precomputed on the host so the fragment shader has no divisions and no `params` varying. `--bench` reads Metal stage-boundary timestamps to split the GPU pass into vertex, fragment, and composite spans. The whole 128 px galaxy sprite is filtered 4× to 32×32, and the shader maps the same central sprite region as the CPU kernel, so the soft halo and crisp core stay consistent between the two paths.
 
 ## Project files
 
@@ -389,13 +402,13 @@ The GPU path sends a frame in 0–1 µs when no set wraps. Orbit points live in 
 blood test
 ```
 
-The test suite has 116 tests:
+The test suite has 119 tests:
 
 - 36 simulation tests, ported from the Rust unit tests plus snapshot, history, formula, look, hue, determinism, timing, reset, soak, and SeaLook tests
 - 1 camera-uniform test
-- 9 rasterizer tests, including tone mapping, bucket equality, particle size scaling, and bit-exact 5×5 SIMD vs scalar splat parity at 2560×1440
+- 11 rasterizer tests, including tone mapping, bucket equality, particle size scaling, and bit-exact SIMD vs scalar splat parity at 1280×720, 2560×1440, and 3840×2160
 - 6 sprite tests
-- 6 GPU glue tests
+- 7 GPU glue tests, including per-value fast-distance accuracy and shader-source sync
 - 7 theme tests, including theme modes and the embedded app icon data
 - 1 benchmark host-reliability test
 - 50 application tests, including CLI help/version, version-manifest check, full-frame CPU/GPU parity, pacing, presets, file save/load, screenshots, determinism, look controls, theme modes, orbit status, renderer status, reset, page navigation and pointer controls, and headless Metal frame checks for both themes, the GPU post pass, and adaptive-resolution accumulation
