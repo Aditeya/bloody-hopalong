@@ -99,3 +99,15 @@ test "application name is Bloody Hopalong and the app menu renamer rejects empty
         assert ThemeProbe.set_app_name(empty) == 0
     }
 }
+
+test "macOS app bundle script names the bundle and copies the icon" {
+    provide { std.sys.Host } {
+        let script = std.sys.Fs.read_text("scripts/build-app.sh") catch { _ => { assert false; return } }
+        assert std.text.contains(script, "APP_NAME=\"${APP_NAME}\"")
+        assert std.text.contains(script, "BUNDLE=\"$${APP_NAME}.app\"")
+        assert std.text.contains(script, "<key>CFBundleDisplayName</key><string>$${APP_NAME}</string>")
+        assert std.text.contains(script, "<key>CFBundleIconFile</key><string>AppIcon</string>")
+        assert std.text.contains(script, "cp assets/icon.icns \"$${BUNDLE}/Contents/Resources/AppIcon.icns\"")
+        assert std.text.contains(script, "com.aditeya.bloodyhopalong")
+    }
+}

@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <dlfcn.h>
 
 // Returns 1 when the system desktop uses the dark appearance, 0 for light.
 int hopalong_system_is_dark(void) {
@@ -49,12 +50,15 @@ int hopalong_set_app_name(const unsigned char *data, size_t len) {
 // Menu tracking and live resize run AppKit's nested event loop in NSEventTrackingRunLoopMode on
 // the main thread, blocking the Blood frame loop inside poll. This timer fires only in that mode
 // and advances the parked Blood frame state so the animation keeps running while a menu is open.
-extern uint64_t hopalong_live_frame(uint64_t box_id);
+// The Blood callback is looked up at runtime so test binaries that link this file without the
+// app entry point do not need the symbol.
+typedef uint64_t (*HopalongLiveFrameFn)(uint64_t);
 
 static NSTimer *g_live_timer = nil;
 static id g_live_target = nil;
 static uint64_t g_live_box = 0u;
 static bool g_live_active = false;
+static HopalongLiveFrameFn g_live_frame_fn = NULL;
 
 @interface HopalongLiveTimer : NSObject
 - (void)fire:(NSTimer *)timer;
@@ -63,8 +67,8 @@ static bool g_live_active = false;
 @implementation HopalongLiveTimer
 - (void)fire:(NSTimer *)timer {
     (void)timer;
-    if (g_live_active && g_live_box != 0u) {
-        (void)hopalong_live_frame(g_live_box);
+    if (g_live_active && g_live_box != 0u && g_live_frame_fn != NULL) {
+        (void)g_live_frame_fn(g_live_box);
     }
 }
 @end
@@ -72,6 +76,10 @@ static bool g_live_active = false;
 int hopalong_live_watch(uint64_t box_id, int active) {
     if (active) {
         if (box_id == 0u) { return 0; }
+        if (g_live_frame_fn == NULL) {
+            g_live_frame_fn = (HopalongLiveFrameFn)dlsym(RTLD_DEFAULT, "hopalong_live_frame");
+        }
+        if (g_live_frame_fn == NULL) { return 0; }
         g_live_box = box_id;
         g_live_active = true;
         if (g_live_timer == nil) {
